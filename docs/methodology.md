@@ -47,10 +47,10 @@ the raw CSV before comparing runtimes.
 ## D-009 Energy
 A background thread samples NVML power every 100 ms, and energy is the trapezoid integral per GPU,
 summed over the GPUs the experiment uses. The integral is cross-checked against NVML's own cumulative
-energy counter, and both values go in `env.json`. NVML power readings are averaged by the driver over a
-short window, so very short runs are less accurate. `vram_gb` is peak usage *including* the runtime's
-up-front KV-cache reservation (vLLM pre-allocates most of the memory), so it is not "memory the model
-needs".
+energy counter, and both values go in `env.json`. What one NVML power reading covers depends on the GPU
+(D-014), and runs of a few seconds are the least accurate ([findings F9](findings.md#f9)). `vram_gb` is peak
+usage *including* the runtime's up-front KV-cache reservation (vLLM pre-allocates most of the memory), so it is
+not "memory the model needs".
 Each sample also records the SM clock, temperature and NVML's clock-event (throttle) reasons. Kaggle does
 not allow locking clocks (`nvidia-smi -lgc` is refused), so the clock state is recorded instead of fixed.
 
@@ -84,3 +84,25 @@ At H100 throughput one Python client reading 256 streams falls behind and reads 
 between chunks (ITL, D-008) can read as 0 ms. H100 results therefore report TPOT = (end − first chunk) ÷
 (output tokens − 1) per request, taking the median, which does not depend on when each chunk was read.
 Throughput is cross-checked against the server's own counters ([findings F9](findings.md#f9)).
+
+## D-014 Power profiles
+`make profiles` (`src/infer_lab/profile.py`) turns each run's `power.csv` into one line of
+`results/profiles.jsonl` without re-running anything ([findings F10](findings.md#f10)).
+- **What one reading is.** [`nvmlDeviceGetPowerUsage`](https://nvidia.github.io/cuda-python/cuda-bindings/latest/module/generated/cuda.bindings.nvml.device_get_power_usage.html)
+  returns power averaged over 1 s on Ampere and newer GPUs except GA100, and instantaneous power on older ones.
+  Each H100 sample, taken every 100 ms, is therefore already an average over about a second, while a T4
+  (Turing) sample is instantaneous. [Yang et al.](https://arxiv.org/abs/2312.02741) also found that on A100 and
+  H100 only 25% of the runtime is sampled for power.
+- **1-s means.** Per sampling tick, power is summed over the run's GPUs and averaged into full 1-s bins from the
+  first sample; the partial last second is dropped. The level and spread are the median and p95 of these bins.
+  The highest single reading is kept as `peak_reading_w`.
+- **Limiter share.** The percentage of samples whose clock-event reasons include the SW power cap bit (0x4), and
+  separately thermal slowdown (0x20, 0x40). `None` for the first T4 runs, which did not record reasons.
+- **Drain.** Seconds from the last sample at 90% of the median or more to the end of the run.
+- **Energy check.** Recomputing the trapezoid from `power.csv` reproduces `energy_trapz_j` in `env.json` exactly
+  for all 240 runs; `trapz_vs_counter_pct` compares it with NVML's energy counter.
+- **Recorded from now on:** a 10-s idle window before each concurrency level (`idle-c<N>.csv` next to the runs,
+  read as `idle_w`), NVML's energy counter with every sample (`energy_mj`), and each GPU's enforced power limit
+  (`power_limit_w` in `env.json`).
+- **Not derivable from the runs so far:** the ramp from idle. Each run started right after the previous one, so
+  its first second mixes the tail of the previous load with the new one.

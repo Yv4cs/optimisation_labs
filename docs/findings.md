@@ -16,6 +16,7 @@ which configuration to run for which goal is in [recipes.md](recipes.md).
 | [F7](#f7) | On two GPUs, tensor parallel wins until the GPU is compute-bound | 2× T4 |
 | [F8](#f8) | T4 to H100: 12–29× faster, only 3× less energy per token | T4, H100 |
 | [F9](#f9) | Measurement lessons | all |
+| [F10](#f10) | Power profiles: a busy H100 is a flat load at its 700 W limit; batch size is a poor power knob | H100, T4 |
 
 ---
 
@@ -206,8 +207,8 @@ energy per token improves 2.4–3× while speed improves 12–29×. The gap in s
 flattens after c≈64 under its power cap, while the H100 is still scaling at 256.
 
 **Both GPUs hit their power limit.** At c=256 the H100 BF16 runs report NVML's "SW power cap" reason in almost
-every sample, at about 692 W, with the SM clock down to 1,635–1,680 MHz (maximum 1,980). FP8 does the same work
-at about 671 W and keeps about 1,965 MHz.
+every sample, at about 692 W, with the SM clock down to 1,635–1,680 MHz (maximum 1,980). FP8 serves 33% more
+tokens per second at 665 W, keeps about 1,965 MHz and is at the limit in 62% of samples. Power profiles of every run are in F10.
 
 ---
 
@@ -244,3 +245,77 @@ at about 671 W and keeps about 1,965 MHz.
 - **Read the price from the running machine.** The H100 was planned at USD 3.99/h, but the console showed 4.39.
   The `cost_usd` field in `results/runs.jsonl` uses 3.99 (multiply by 1.10). All cost figures in the docs use
   4.39. Ratios between setups are unaffected.
+- **A power reading means different things on different GPUs.** NVML returns a 1-s average on Ampere and newer
+  GPUs except GA100, and an instantaneous value on older ones. The highest single reading in a run was typically
+  3% above the highest 1-s mean on the H100, but 23% (up to 45%) on the T4. At 16–64 requests the H100 also
+  reported the power limiter in 16–43% of samples while its 1-s power was 440–657 W, most likely because the
+  limiter acts on peaks too short to show in a 1-s average. Power profiles therefore use 1-s means on every GPU
+  (methodology D-014).
+- **Short runs need the energy counter.** The trapezoid over the readings and NVML's own energy counter agree
+  within 1.8% on the 192 runs of 15 s or more, but differ by up to 5.4% on the 36 runs under 10 s, most likely
+  because a 1-s average lags a change in load and the counter's window is slightly longer than the samples'.
+  Every sample now also records the counter.
+
+---
+
+<a id="f10"></a>
+## F10. Power profiles: a busy H100 is a flat load at its power limit
+
+A power profile describes a run the way the power supply sees it: the level the GPUs settle at, how far power
+swings, and how often the GPU's own power limiter is active. `make profiles` derives one for every run from the
+NVML samples already recorded, using 1-second means (methodology D-014), and writes `results/profiles.jsonl`.
+"At limit" is the share of samples in which NVML reports the SW power cap. The H100 SXM's specified limit is
+700 W; the enforced limit was not recorded in these runs and is recorded from now on. Values are means over the
+accepted repeats, except the highest reading, which is the highest in any repeat. The 1-s median is the level
+during the run; the mean power in F1 also covers the start and the tail of each run, so it is a little lower.
+
+| H100, Qwen3-8B | Requests | tok/s | 1-s median | 1-s p95 | Highest reading | At limit | SM clock |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| vLLM BF16 | 1 | 146 | 455 W | 461 W | 486 W | 3% | 1,980 MHz |
+| vLLM BF16 | 16 | 2,034 | 508 W | 526 W | 556 W | 23% | 1,980 MHz |
+| vLLM BF16 | 64 | 6,483 | 649 W | 662 W | 692 W | 27% | 1,980 MHz |
+| vLLM BF16 | 256 | 12,398 | 692 W | 696 W | 730 W | 98% | 1,670 MHz |
+| SGLang BF16 | 256 | 12,333 | 692 W | 695 W | 718 W | 99% | 1,640 MHz |
+| vLLM FP8 | 256 | 16,432 | 665 W | 686 W | 705 W | 62% | 1,965 MHz |
+| TensorRT-LLM FP8, default CUDA graphs | 256 | 8,530 | 347 W | 568 W | 694 W | 18% | 1,980 MHz |
+
+**Saturated means flat.** At 256 requests vLLM and SGLang both hold 692 W, with the 1-s p95 within 1% of the
+median. The limiter is active in 98–99% of samples and pulls the SM clock from 1,980 to 1,640–1,670 MHz: the GPU
+is limited by power, not by batch size. For capacity planning, a busy H100 serving this model is a steady load
+just under its 700 W limit: 1-s means stay below 698 W, and single readings reach 730 W (board only; host and
+cooling are not measured).
+
+**Batch size is a poor power knob.** Going from 256 to 64 requests saves 6% of power (692 → 649 W) and loses 48%
+of throughput; going to 16 saves 26% and loses 84%. Each percent of power saved this way costs 3–8% of output.
+Lowering the power limit itself is the knob to measure next.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/f10-power-vs-throughput-dark.svg">
+  <img src="img/f10-power-vs-throughput-light.svg" width="720" alt="Throughput against GPU power for vLLM FP8 and BF16 on one H100 at 1, 16, 64 and 256 concurrent requests. Throughput rises from 146–223 to 12,398–16,432 tok/s while power rises from 416–455 W to 665–692 W, just under the 700 W limit.">
+</picture>
+
+**A misconfigured engine is spiky, not frugal.** TensorRT-LLM with its default CUDA-graph sizes (F4) sits near
+350 W while decoding and rises to about 500–630 W (1-s means) each time a new wave of requests is prefilled. The
+waves come from the workload: every request generates exactly 256 tokens, so the 256 in flight finish at about
+the same time and are replaced at once. The request log shows four waves about 7.5 s apart, matching the four
+peaks. vLLM's run has the same four waves, about 3.9 s apart, but its decode already runs near the limit, so they
+do not show. TensorRT-LLM takes 1.9× as long, yet its highest reading (694 W) is almost as high as vLLM's
+(705 W). Power is provisioned for the peak, so here the same provisioned power buys half the output.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/f10-power-over-time-dark.svg">
+  <img src="img/f10-power-over-time-light.svg" width="720" alt="GPU power in 1-second means over one run of 1,024 requests at 256 concurrency, Qwen3-8B FP8 on one H100. vLLM stays at 650–690 W for most of its 16-second run. TensorRT-LLM with default CUDA graphs runs for 31 seconds, mostly near 350 W, with four peaks of 500–630 W.">
+</picture>
+
+**The T4 is at its limit at every load.** Every single-T4 run held 64.5–69.5 W (1-s median) from 1 to 256
+requests, with the limiter active in 99% or more of the samples where it was recorded, and median SM clocks of
+510–1,425 MHz (maximum 1,590). On a T4, more batching costs no extra power (F1).
+
+**Replicas finish unevenly.** With two independent replicas on two T4s (DP=2, F7) at 256 requests, one GPU ran
+out of work and sat idle for the last 0.4, 5.5 and 14.6 s of the three 3-minute repeats while the other was
+still serving. Throughput ranked the same way: 1,443, 1,370 and 1,315 tok/s. DP=2's repeats spread twice as
+widely as TP=2's (CV 4.6% against 2.2%); with tensor parallel both GPUs always finished together.
+
+**Not measured yet:** idle power and the ramp from idle (each run started right after the previous one; the
+runner now records a 10-s idle window before each level), host and cooling power, power under random arrivals,
+and a power-limit sweep.

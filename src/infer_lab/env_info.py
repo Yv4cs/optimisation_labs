@@ -20,18 +20,28 @@ def git_commit() -> str:
     return sha + ("-dirty" if dirty else "")
 
 
-def gpu_info() -> dict[str, str | int | list[str]]:
+def gpu_info() -> dict[str, str | int | list]:
     try:
         import pynvml
 
         pynvml.nvmlInit()
     except Exception:
-        return {"gpu": "none", "gpu_count_visible": 0, "gpu_uuids": [], "driver": "none", "cuda_driver": "none"}
+        return {
+            "gpu": "none",
+            "gpu_count_visible": 0,
+            "gpu_uuids": [],
+            "power_limit_w": [],
+            "driver": "none",
+            "cuda_driver": "none",
+        }
     try:
         count = pynvml.nvmlDeviceGetCount()
-        name = pynvml.nvmlDeviceGetName(pynvml.nvmlDeviceGetHandleByIndex(0)) if count else "none"
+        handles = [pynvml.nvmlDeviceGetHandleByIndex(i) for i in range(count)]
+        name = pynvml.nvmlDeviceGetName(handles[0]) if count else "none"
         # Identifies the physical card, so runs from different sessions can be matched (docs/findings.md F9).
-        uuids = [_str(pynvml.nvmlDeviceGetUUID(pynvml.nvmlDeviceGetHandleByIndex(i))) for i in range(count)]
+        uuids = [_str(pynvml.nvmlDeviceGetUUID(h)) for h in handles]
+        # The board limit a power profile is capped at; a host can set it below the spec (docs/methodology.md D-014).
+        limits = [_power_limit_w(pynvml, h) for h in handles]
         driver = pynvml.nvmlSystemGetDriverVersion()
         cuda = pynvml.nvmlSystemGetCudaDriverVersion()  # e.g. 12040 -> "12.4"
     finally:
@@ -40,9 +50,17 @@ def gpu_info() -> dict[str, str | int | list[str]]:
         "gpu": _str(name),
         "gpu_count_visible": count,
         "gpu_uuids": uuids,
+        "power_limit_w": limits,
         "driver": _str(driver),
         "cuda_driver": f"{cuda // 1000}.{cuda % 1000 // 10}",
     }
+
+
+def _power_limit_w(pynvml, handle) -> float | None:
+    try:
+        return pynvml.nvmlDeviceGetEnforcedPowerLimit(handle) / 1000
+    except pynvml.NVMLError:
+        return None
 
 
 def package_version(name: str) -> str:

@@ -1,6 +1,6 @@
 import pytest
 
-from infer_lab.power import Sample, energy_joules
+from infer_lab.power import GpuSampler, Sample, energy_joules, read_csv
 
 
 def _s(t, gpu, watts):
@@ -27,3 +27,20 @@ def test_unsorted_samples():
 def test_too_few_samples_is_zero():
     assert energy_joules([]) == 0
     assert energy_joules([_s(0, 0, 100)]) == 0
+
+
+def test_csv_round_trip(tmp_path):
+    sampler = GpuSampler([0])  # only write_csv is used, so NVML is never touched
+    sampler.samples = [
+        Sample(t_s=1.5, gpu=0, power_w=300.25, util_pct=99.0, mem_used_gb=70.5, sm_clock_mhz=1980.0, temp_c=60.0,
+               clock_event_reasons=0x4, energy_mj=12345.0)
+    ]
+    sampler.write_csv(tmp_path / "power.csv")
+    assert read_csv(tmp_path / "power.csv") == sampler.samples
+
+
+def test_old_csv_without_clock_columns(tmp_path):
+    (tmp_path / "power.csv").write_text("t_s,gpu,power_w,util_pct,mem_used_gb\n0.5,1,70.0,100.0,15.0\n")
+    [s] = read_csv(tmp_path / "power.csv")
+    assert (s.gpu, s.power_w) == (1, 70.0)
+    assert s.clock_event_reasons is None and s.sm_clock_mhz is None  # "not measured", not 0

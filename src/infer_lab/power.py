@@ -19,9 +19,13 @@ class Sample:
     util_pct: float
     mem_used_gb: float  # GB = 1e9 bytes
     # Clock state, because cloud GPUs throttle and the clocks cannot be locked there (docs/findings.md F9).
-    sm_clock_mhz: float = 0.0
-    temp_c: float = 0.0
-    clock_event_reasons: int = 0  # NVML bitmask, e.g. 0x4 SW power cap, 0x20 SW thermal, 0x40 HW thermal
+    # None when read from files written before these columns existed (the first T4 runs).
+    sm_clock_mhz: float | None = None
+    temp_c: float | None = None
+    clock_event_reasons: int | None = None  # NVML bitmask, e.g. 0x4 SW power cap, 0x20 SW thermal, 0x40 HW thermal
+    # NVML's cumulative energy counter at this sample (mJ): an independent check on the power readings between
+    # any two samples (docs/methodology.md D-014). None where the GPU does not support it.
+    energy_mj: float | None = None
 
 
 class GpuSampler:
@@ -62,6 +66,7 @@ class GpuSampler:
         while not self._stop.is_set():
             t = time.perf_counter()
             for idx, h in zip(self.gpu_indices, self._handles):
+                energy_mj = float(nvml.nvmlDeviceGetTotalEnergyConsumption(h)) if self._start_mj is not None else None
                 self.samples.append(
                     Sample(
                         t_s=t,
@@ -72,6 +77,7 @@ class GpuSampler:
                         sm_clock_mhz=float(nvml.nvmlDeviceGetClockInfo(h, nvml.NVML_CLOCK_SM)),
                         temp_c=float(nvml.nvmlDeviceGetTemperature(h, nvml.NVML_TEMPERATURE_GPU)),
                         clock_event_reasons=int(self._clock_reasons(h)),
+                        energy_mj=energy_mj,
                     )
                 )
             self._stop.wait(self.interval_s)
@@ -100,6 +106,18 @@ class GpuSampler:
             writer = csv.writer(f)
             writer.writerow([fld.name for fld in fields(Sample)])
             writer.writerows(astuple(s) for s in self.samples)
+
+
+_CSV_PARSERS = {"gpu": int, "clock_event_reasons": int}  # every other column is a float
+
+
+def read_csv(path: Path) -> list[Sample]:
+    """Inverse of `GpuSampler.write_csv`. Columns missing from older files, and empty cells, stay None."""
+    with open(path, newline="") as f:
+        return [
+            Sample(**{k: _CSV_PARSERS.get(k, float)(v) for k, v in row.items() if v != ""})
+            for row in csv.DictReader(f)
+        ]
 
 
 def energy_joules(samples: Sequence[Sample]) -> float:

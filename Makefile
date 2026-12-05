@@ -1,7 +1,7 @@
 PYTHON ?= python
 EXP ?= configs/experiments/t4_qwen3b_fp16.yaml
 
-.PHONY: help setup setup-dev freeze env test smoke bench
+.PHONY: help setup setup-dev freeze env test smoke bench profiles figures
 
 help:  ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -28,3 +28,9 @@ smoke:  ## 1 concurrency level, 1 repeat, few requests; logs to results/smoke/
 
 bench:  ## full sweep for EXP; appends to results/runs.jsonl
 	$(PYTHON) -m infer_lab.runner --exp $(EXP)
+
+profiles:  ## power profile of every run in results/raw -> results/profiles.jsonl (no GPU needed)
+	$(PYTHON) -m infer_lab.profile
+
+figures:  ## charts for docs/findings.md from results/ -> docs/img/ (run after profiles)
+	$(PYTHON) -m infer_lab.figures

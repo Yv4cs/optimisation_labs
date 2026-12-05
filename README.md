@@ -23,7 +23,7 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 
 | Finding | Evidence |
 |---|---|
-| [Batching is the biggest lever](docs/findings.md#f1): 74× throughput and 47× less energy per token from 1 to 256 requests, while power rose only 1.6× | H100, T4 |
+| [Batching is the biggest lever](docs/findings.md#f1): with FP8, 74× throughput and 47× less energy per token from 1 to 256 requests, while power rose only 1.6× | H100, T4 |
 | [FP8 adds 33–53% on H100](docs/findings.md#f2) at every load; AWQ-INT4 on T4 helps a single user (~3.5×) but not a full GPU (+2%) | H100, T4 |
 | [vLLM and SGLang are within about 0.5%](docs/findings.md#f3) at 256 requests; precision and batch size matter far more than the engine | H100 |
 | [TensorRT-LLM 1.2.1 halves at 256 requests](docs/findings.md#f4) with default settings: CUDA graphs are captured only up to batch 128, and the GPU is busy 43% of the time | H100 |
@@ -31,6 +31,7 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 | [KV-cache becomes the limit only with long prompts](docs/findings.md#f6): 44% full with short chat prompts at 256 requests, 94–98% with long ones | T4 |
 | [Tensor parallel beats replicas until the GPU is compute-bound](docs/findings.md#f7): 2.3× faster for one user, 17% slower at 256 requests | 2× T4 |
 | [The H100 is 12–29× faster than a T4 but only 3× more energy-efficient](docs/findings.md#f8); both run at their power cap under full load | T4, H100 |
+| [A busy H100 is a flat load just under its 700 W limit](docs/findings.md#f10): going from 256 to 64 requests saves 6% of power and costs 48% of throughput | H100, T4 |
 
 ## What is measured
 
@@ -40,6 +41,8 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 - **Latency:** time to first token (TTFT, p50 and p99) and time per output token (ITL, or TPOT on H100).
 - **Energy:** GPU power from NVML sampled every 100 ms, integrated over the run and divided by output tokens.
   It is cross-checked against NVML's own energy counter (median difference −0.8% over 90 H100 runs).
+- **Power profile:** for every run, the median and p95 of 1-second mean power, the highest single reading, the
+  share of samples at the power limit and the SM clock (`make profiles`).
 - **Hardware state:** GPU utilisation, SM clock, temperature and throttle reasons with every power sample.
 - **Repeatability:** 3 repeats per level with fresh prompts. A level is rerun if the repeats differ by more
   than 5% (coefficient of variation).
@@ -65,15 +68,17 @@ make env                                                # GPU, driver, CUDA, run
 make test                                               # unit tests, no GPU needed
 make smoke EXP=configs/experiments/t4_qwen3b_fp16.yaml  # plumbing check
 make bench EXP=configs/experiments/t4_qwen3b_fp16.yaml  # full sweep → results/runs.jsonl
+make profiles                                           # power profile of every run, no GPU needed
 ```
 
 On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
 
 ## Repository layout
 
-- `src/infer_lab/`: server launcher, load generator, metrics, NVML power sampler, run schema
+- `src/infer_lab/`: server launcher, load generator, metrics, NVML power sampler, power profiles, run schema
 - `configs/experiments/`: one YAML file per experiment
-- `results/runs.jsonl`: one record per measured run; `results/raw/` holds per-request and power CSVs
+- `results/runs.jsonl`: one record per measured run; `results/raw/` holds per-request and power CSVs;
+  `results/profiles.jsonl` holds one power profile per run
 - `docs/findings.md`: what the measurements showed, with evidence
 - `docs/recipes.md`: which configuration to run for which goal, with commands and expected numbers
 - `docs/methodology.md`: how and why things are measured the way they are
@@ -85,4 +90,5 @@ On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
 - Output quality was not measured for FP8 or INT4. Check accuracy before relying on either.
 - The TensorRT-LLM CUDA-graph fix is prepared but not yet measured.
 - Energy covers the GPU board only, not the host, power supply losses or cooling.
+- Load is closed-loop: a fixed number of requests in flight. Random arrivals, as in production, are not measured.
 - A single-process load generator limits latency resolution above about 20,000 tok/s.

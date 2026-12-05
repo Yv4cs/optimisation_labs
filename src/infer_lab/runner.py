@@ -10,6 +10,7 @@ import asyncio
 import csv
 import json
 import statistics
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ from .schema import RunRecord, append_run
 from .server import ServerGroup
 
 MAX_ATTEMPTS = 2  # one re-run of a concurrency level when repeats disagree (CV > max_cv)
+IDLE_S = 10.0  # GPUs sampled with no requests in flight before each level (docs/methodology.md D-014)
 
 
 def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> None:
@@ -50,6 +52,7 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
             run_load(servers.urls, exp.model, _take(pool, exp.warmup_requests), exp.warmup_requests, exp.dataset.output_len)
         )
         for concurrency, n in zip(levels, per_level):
+            _sample_idle(exp, raw_root / f"idle-c{concurrency}.csv", 1.0 if smoke else IDLE_S)
             for attempt in range(attempts):
                 records = [
                     _measure(exp, env, servers.urls, _take(pool, n), concurrency, k, raw_root) for k in range(repeats)
@@ -129,6 +132,14 @@ def _measure(
         joules_per_token=energy_j / s.output_tokens if s.output_tokens else None,
         cost_usd=exp.pod_hourly_usd * wall_s / 3600,
     )
+
+
+def _sample_idle(exp: Experiment, path: Path, seconds: float) -> None:
+    """Record the GPUs with the servers up and no requests in flight; profile.py reads it as idle power."""
+    with GpuSampler(range(exp.gpu_count)) as sampler:
+        time.sleep(seconds)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sampler.write_csv(path)
 
 
 def _take(pool: Iterator[Prompt], n: int) -> list[Prompt]:
