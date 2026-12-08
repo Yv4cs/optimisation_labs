@@ -4,11 +4,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from infer_lab.config import load_experiment
+from infer_lab.config import Experiment, Level, load_experiment
 from infer_lab.schema import RunRecord, append_run, load_runs
 from infer_lab.server import ServerGroup, build_command, trtllm_options
 
 EXAMPLE = Path(__file__).parent.parent / "configs/experiments/t4_qwen3b_fp16.yaml"
+POISSON = EXAMPLE.parent / "t4_qwen3b_fp16_poisson.yaml"
 
 
 def _record(**overrides):
@@ -50,11 +51,35 @@ def test_record_rejects_unknown_fields():
         _record(tokens_per_second=1.0)
 
 
+def test_poisson_record_has_a_rate_instead_of_a_concurrency(tmp_path):
+    path = tmp_path / "runs.jsonl"
+    append_run(_record(concurrency=None, request_rate=1.5), path)
+    [run] = load_runs(path)
+    assert (run.concurrency, run.request_rate, run.level) == (None, 1.5, "q1.5")
+    with pytest.raises(ValidationError):
+        _record(request_rate=1.5)  # concurrency=1 is set as well
+
+
 def test_example_experiment_loads():
     exp = load_experiment(EXAMPLE)
     assert exp.gpu_count == 1
-    assert exp.num_requests(1) == 32
-    assert exp.num_requests(256) == 1024
+    assert exp.num_requests(Level(concurrency=1)) == 32
+    assert exp.num_requests(Level(concurrency=256)) == 1024
+    assert [lv.label for lv in exp.levels()][:2] == ["c1", "c2"]
+
+
+def test_poisson_experiment_sweeps_rates():
+    exp = load_experiment(POISSON)
+    assert [lv.label for lv in exp.levels()] == ["q0.5", "q1", "q1.5", "q2", "q2.5", "q3"]
+    assert {exp.num_requests(lv) for lv in exp.levels()} == {300}
+    assert (exp.slo.ttft_ms, exp.slo.tpot_ms) == (2000, 100)
+
+
+@pytest.mark.parametrize("load", [{}, {"concurrency": [1], "request_rates": [1.0]}], ids=["neither", "both"])
+def test_experiment_sets_exactly_one_kind_of_load(load):
+    base = load_experiment(EXAMPLE).model_dump(exclude={"concurrency", "request_rates"})
+    with pytest.raises(ValidationError):
+        Experiment.model_validate({**base, **load})
 
 
 def test_vllm_command_on_t4():

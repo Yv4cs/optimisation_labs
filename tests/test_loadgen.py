@@ -1,10 +1,12 @@
 import asyncio
 import json
+import random
 
 import httpx
 
 from infer_lab.datasets import Prompt
-from infer_lab.loadgen import send_request
+from infer_lab.loadgen import poisson_arrivals, run_poisson, send_request
+from infer_lab.metrics import cv
 
 PROMPT = Prompt("Hello", 1)
 
@@ -64,3 +66,34 @@ def test_connection_error_is_recorded_not_raised():
 def test_missing_usage_is_a_failure():
     r = _send(lambda req: httpx.Response(200, content=_sse({"choices": [{"text": "a"}]})))
     assert not r.ok
+
+
+def test_poisson_arrivals_offer_exactly_the_rate():
+    times = poisson_arrivals(300, 2.0, random.Random(0))
+    assert len(times) == 300 and times == sorted(times)
+    assert 0 <= times[0] and times[-1] < 150  # 300 requests within 150 s
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert 0.8 < cv(gaps) < 1.2  # bursty like exponential gaps (CV 1), not evenly spaced (CV 0)
+    assert poisson_arrivals(300, 2.0, random.Random(0)) == times  # seeded: a rerun sends at the same times
+
+
+def test_open_loop_sends_on_schedule_without_waiting_for_replies():
+    hosts = []
+
+    async def slow_server(req):
+        hosts.append(req.url.host)
+        await asyncio.sleep(0.5)  # every reply takes longer than the whole schedule
+        return httpx.Response(200, content=_sse({"choices": [{"text": "a"}], "usage": {"completion_tokens": 1}}))
+
+    results, wall_s = asyncio.run(
+        run_poisson(
+            ["http://a", "http://b"], "m", [PROMPT] * 3, [0.0, 0.1, 0.2], max_tokens=1,
+            transport=httpx.MockTransport(slow_server),
+        )
+    )
+
+    assert all(r.ok for r in results)
+    assert hosts == ["a", "b", "a"]  # round-robin over replicas, in send order
+    assert all(abs(r.start_s - r.scheduled_s) < 0.05 for r in results)  # each left when it was due,
+    assert results[2].start_s < results[0].end_s  # while the first reply was still pending
+    assert wall_s < 1.0  # 0.2 s of arrivals + one 0.5 s reply, not three replies in a row

@@ -75,15 +75,18 @@ batch sizes, scheduler) stay as shipped and are read from each server log ([find
 
 ## D-012 Load generator
 A semaphore keeps exactly `concurrency` requests in flight, so the server sees a steady number of users
-instead of one burst. The arrival time of each streamed chunk is recorded before the JSON is parsed, so client
-work is not counted as server latency. A stream with no text or no usage chunk counts as a failure rather than
-a fast zero-token success. If no request succeeds, every metric is `None` ("not measured"), never 0.
+instead of one burst. Experiments that set `request_rates` send at random times instead (D-015). The arrival
+time of each streamed chunk is recorded before the JSON is parsed, so client work is not counted as server
+latency. A stream with no text or no usage chunk counts as a failure rather than a fast zero-token success. If
+no request succeeds, every metric is `None` ("not measured"), never 0.
 
 ## D-013 TPOT for latency per token above ~20k tok/s
 At H100 throughput one Python client reading 256 streams falls behind and reads chunks in bursts, so the gap
 between chunks (ITL, D-008) can read as 0 ms. H100 results therefore report TPOT = (end − first chunk) ÷
 (output tokens − 1) per request, taking the median, which does not depend on when each chunk was read.
-Throughput is cross-checked against the server's own counters ([findings F9](findings.md#f9)).
+Throughput is cross-checked against the server's own counters ([findings F9](findings.md#f9)). Runs recorded after
+2026-12-09 store TPOT p50 and p99 in `runs.jsonl` (`tpot_p50_ms`, `tpot_p99_ms`); for earlier runs it was computed
+from `requests.csv`.
 
 ## D-014 Power profiles
 `make profiles` (`src/infer_lab/profile.py`) turns each run's `power.csv` into one line of
@@ -106,3 +109,32 @@ Throughput is cross-checked against the server's own counters ([findings F9](fin
   (`power_limit_w` in `env.json`).
 - **Not derivable from the runs so far:** the ramp from idle. Each run started right after the previous one, so
   its first second mixes the tail of the previous load with the new one.
+
+## D-015 Open-loop load and SLO goodput
+Closed-loop load (D-012) measures a server with N users who each wait for a reply before sending again. Capacity
+planning asks something else: how many requests per second one GPU can take while users still get fast replies. An
+experiment that sets `request_rates` instead of `concurrency` sends requests at random times whether or not earlier
+ones have finished, so a server that falls behind builds a queue, as it would in production.
+- **Arrival times.** For n requests at rate λ, the send times are n uniform draws over [0, n/λ), sorted
+  (`poisson_arrivals` in `loadgen.py`). This is a Poisson process conditioned on n arrivals in that window: the gaps
+  are as irregular as exponential gaps, but every repeat offers exactly λ requests per second. With independent
+  exponential gaps, the realised rate of 300 requests would vary by about ±6% (1/√300) between repeats. The draws
+  are seeded with `dataset.seed`, so a rerun sends at the same times.
+- **No client-side limit.** Nothing limits requests in flight and the connection pool is unbounded, so all waiting
+  happens in the server and shows in TTFT. `requests.csv` records when each request was due (`scheduled_s`) next to
+  when it left (`start_s`), and the runner warns when a request leaves more than 50 ms late.
+- **Requests per rate.** `min_requests` (300) per repeat and 3 repeats, so a p99 rests on the 3 slowest requests of
+  a repeat and on 9 across the level. Wall time (D-007) starts at the beginning of the schedule; the CV gate (D-004)
+  applies as for closed loop. Run ids and idle files label these levels `q<rate>` (`idle-q1.5.csv`).
+- **SLO.** A request meets the SLO when it succeeds with TTFT ≤ 2 s and TPOT ≤ 100 ms, the server-scenario limits
+  that [MLPerf Inference 5.1](https://mlcommons.org/2025/09/small-llm-inference-5-1/) sets for Llama 3.1 8B. The
+  limits are the experiment's `slo` block and are stored with every run (`slo_ttft_ms`, `slo_tpot_ms`).
+- **Attainment and goodput.** `slo_attainment_pct` is the share of all requests sent, failures included, that met
+  the SLO. `goodput_req_per_s` is how many met it per second of wall time, as in vLLM's benchmark (`--goodput`).
+  Both are recorded for closed-loop runs too.
+- **SLO capacity**, computed at report time: the highest tested rate at which the repeats' mean attainment is at
+  least 99%, and separately at least 90%, the target [DistServe](https://arxiv.org/abs/2401.09670) uses.
+- **Known limits.** In the T4 baseline at one request, TTFT grew by about 0.83 ms per prompt token, so prompts above
+  about 2,400 tokens, 1.5% of the ShareGPT prompts used, miss 2 s even on an idle server; 99% attainment may be out
+  of reach on a T4 at any rate. At H100 rates 300 requests arrive within seconds, so H100 sweeps need more requests
+  per rate to keep the arrival window long compared with a request's lifetime.

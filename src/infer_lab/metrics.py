@@ -7,6 +7,7 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from .config import Slo
 from .loadgen import RequestResult
 
 
@@ -22,6 +23,10 @@ class Summary:
     itl_p50_ms: float | None
     tokens_per_s: float | None
     req_per_s: float | None
+    tpot_p50_ms: float | None = None
+    tpot_p99_ms: float | None = None
+    slo_attainment_pct: float | None = None  # share of all requests sent, failures included, that met the SLO
+    goodput_req_per_s: float | None = None  # requests that met the SLO / wall time
 
 
 def ttft_ms(r: RequestResult) -> float:
@@ -38,6 +43,25 @@ def itl_ms(r: RequestResult) -> list[float]:
     return [(b - a) * 1000 for a, b in zip(t, t[1:])]
 
 
+def tpot_ms(r: RequestResult) -> float | None:
+    """Time per output token after the first, in ms: (end - first chunk) / (output tokens - 1).
+
+    Unlike ITL it does not depend on how the client's reads grouped the chunks (docs/methodology.md D-013).
+    None below 2 tokens.
+    """
+    if r.output_tokens < 2:
+        return None
+    return (r.end_s - r.chunk_times_s[0]) * 1000 / (r.output_tokens - 1)
+
+
+def meets_slo(r: RequestResult, slo: Slo) -> bool:
+    """Succeeded, with the first token within slo.ttft_ms and the rest at slo.tpot_ms per token or faster."""
+    if not r.ok:
+        return False
+    tpot = tpot_ms(r)
+    return ttft_ms(r) <= slo.ttft_ms and (tpot is None or tpot <= slo.tpot_ms)
+
+
 def percentile(values: Sequence[float], p: float) -> float:
     """p in [0, 100], linear interpolation between closest ranks (numpy's default)."""
     xs = sorted(values)
@@ -50,16 +74,17 @@ def percentile(values: Sequence[float], p: float) -> float:
 def cv(values: Sequence[float]) -> float:
     """Coefficient of variation = sample std (ddof=1) / mean.
 
-    The runner re-runs a concurrency level when the repeats' tokens/s CV exceeds 5%.
+    The runner re-runs a level when the repeats' tokens/s CV exceeds 5%.
     """
     return statistics.stdev(values) / statistics.fmean(values)
 
 
-def summarize(results: Sequence[RequestResult], wall_time_s: float) -> Summary:
+def summarize(results: Sequence[RequestResult], wall_time_s: float, slo: Slo | None = None) -> Summary:
     """Aggregate one load run.
 
     - latency stats use successful requests only; ITL p50 pools the gaps of all of them
     - tokens_per_s = successful output tokens / wall_time_s; req_per_s = successful requests / wall_time_s
+    - with an SLO: attainment = requests that met it / all requests sent; goodput = requests that met it / wall_time_s
     - with zero successful requests, every metric is None ("not measured")
     """
     ok = [r for r in results if r.ok]
@@ -70,6 +95,8 @@ def summarize(results: Sequence[RequestResult], wall_time_s: float) -> Summary:
     output_tokens = sum(r.output_tokens for r in ok)
     ttfts = [ttft_ms(r) for r in ok]
     gaps = [g for r in ok for g in itl_ms(r)]
+    tpots = [t for t in map(tpot_ms, ok) if t is not None]
+    good = sum(meets_slo(r, slo) for r in ok) if slo is not None else None
     return Summary(
         num_ok=len(ok),
         num_failed=num_failed,
@@ -81,4 +108,8 @@ def summarize(results: Sequence[RequestResult], wall_time_s: float) -> Summary:
         itl_p50_ms=percentile(gaps, 50) if gaps else None,
         tokens_per_s=output_tokens / wall_time_s,
         req_per_s=len(ok) / wall_time_s,
+        tpot_p50_ms=percentile(tpots, 50) if tpots else None,
+        tpot_p99_ms=percentile(tpots, 99) if tpots else None,
+        slo_attainment_pct=100 * good / len(results) if good is not None else None,
+        goodput_req_per_s=good / wall_time_s if good is not None else None,
     )

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .metrics import percentile
 from .power import Sample, energy_joules, read_csv
-from .schema import RunRecord, load_runs
+from .schema import RunRecord, level_label, load_runs
 
 BIN_S = 1.0  # an H100 reading is already a 1-s average, a T4 reading is instantaneous; 1-s means align them (D-014)
 DRAIN_FRACTION = 0.9  # the drain starts after the last sample at 90% of the run's median power or more
@@ -28,7 +28,8 @@ THERMAL = 0x20 | 0x40  # SW and HW thermal slowdown
 class PowerProfile:
     run_id: str
     experiment: str
-    concurrency: int
+    concurrency: int | None  # closed loop
+    request_rate: float | None  # open loop, Poisson arrivals per second
     gpu_count: int
     duration_s: float
     # GPU board power, summed over the run's GPUs
@@ -93,7 +94,7 @@ def profile_run(run: RunRecord, run_dir: Path) -> PowerProfile:
     duration_s = ticks[-1][0] - ticks[0][0]
     energy_j = energy_joules(samples)
     counter_j = json.loads((run_dir / "env.json").read_text()).get("energy_counter_j")
-    idle_csv = run_dir.parent / f"idle-c{run.concurrency}.csv"
+    idle_csv = run_dir.parent / f"idle-{run.level}.csv"
     idle_bins = bin_means(tick_power(read_csv(idle_csv))) if idle_csv.exists() else []
     clocks = [s.sm_clock_mhz for s in samples if s.sm_clock_mhz is not None]
     temps = [s.temp_c for s in samples if s.temp_c is not None]
@@ -101,6 +102,7 @@ def profile_run(run: RunRecord, run_dir: Path) -> PowerProfile:
         run_id=run.run_id,
         experiment=run.experiment,
         concurrency=run.concurrency,
+        request_rate=run.request_rate,
         gpu_count=run.gpu_count,
         duration_s=duration_s,
         mean_w=energy_j / duration_s if duration_s > 0 else None,
@@ -141,18 +143,18 @@ def main() -> None:
 
     # Medians over the accepted repeats of each level; discarded repeats stay in the file, not the table.
     accepted = {r.run_id for r in runs if "discarded" not in r.notes}
-    groups: dict[tuple[str, int], list[PowerProfile]] = defaultdict(list)
+    groups: dict[tuple[str, int | None, float | None], list[PowerProfile]] = defaultdict(list)
     for p in profiles:
         if p.run_id in accepted:
-            groups[(p.experiment, p.concurrency)].append(p)
+            groups[(p.experiment, p.concurrency, p.request_rate)].append(p)
     cols = ["p50_w", "p95_w", "peak_reading_w", "drain_s", "power_cap_pct", "sm_clock_p50_mhz"]
-    print(f"{'experiment':42} {'c':>4} " + " ".join(f"{c:>16}" for c in cols))
-    for (exp, c), ps in sorted(groups.items()):
+    print(f"{'experiment':42} {'level':>6} " + " ".join(f"{c:>16}" for c in cols))
+    for (exp, c, q), ps in sorted(groups.items(), key=lambda g: (g[0][0], g[0][1] or 0, g[0][2] or 0)):
         cells = []
         for col in cols:
             vals = [getattr(p, col) for p in ps if getattr(p, col) is not None]
             cells.append(f"{statistics.median(vals):16.1f}" if vals else f"{'-':>16}")
-        print(f"{exp:42} {c:>4} " + " ".join(cells))
+        print(f"{exp:42} {level_label(c, q):>6} " + " ".join(cells))
 
 
 if __name__ == "__main__":

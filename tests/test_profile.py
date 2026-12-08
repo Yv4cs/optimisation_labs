@@ -64,3 +64,15 @@ def test_profile_run(tmp_path):
     assert p.idle_w == 70
     assert p.trapz_vs_counter_pct == pytest.approx((1280 - 1300) / 1300 * 100)
     assert p.sm_clock_p50_mhz is None  # not recorded in these samples
+
+
+def test_poisson_run_reads_the_idle_window_of_its_rate(tmp_path):
+    run_dir = tmp_path / "exp-stamp" / "run-q"
+    _write(run_dir / "power.csv", [_s(round(i * 0.1, 1), 300) for i in range(30)])
+    (run_dir / "env.json").write_text("{}")
+    _write(run_dir.parent / "idle-q1.5.csv", [_s(round(i * 0.1, 1), 70) for i in range(30)])
+    run = RunRecord.model_construct(run_id="run-q", experiment="exp", request_rate=1.5, gpu_count=1)
+
+    p = profile_run(run, run_dir)
+
+    assert (p.concurrency, p.request_rate, p.idle_w) == (None, 1.5, 70)

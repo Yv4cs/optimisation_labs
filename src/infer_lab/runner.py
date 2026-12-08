@@ -1,4 +1,5 @@
-"""Run one experiment: start servers, warm up, then for each concurrency level run N repeats.
+"""Run one experiment: start servers, warm up, then for each level (a concurrency or a Poisson arrival rate) run
+N repeats.
 
 Every repeat becomes one line in runs.jsonl plus raw files in results/raw/<experiment>-<stamp>/<run_id>/.
 """
@@ -9,6 +10,7 @@ import argparse
 import asyncio
 import csv
 import json
+import random
 import statistics
 import time
 import uuid
@@ -17,28 +19,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import env_info
-from .config import Experiment, load_experiment
+from .config import Experiment, Level, load_experiment
 from .datasets import Prompt, load_prompts
-from .loadgen import RequestResult, run_load
+from .loadgen import RequestResult, poisson_arrivals, run_load, run_poisson
 from .metrics import cv, summarize
 from .power import GpuSampler, energy_joules
 from .schema import RunRecord, append_run
 from .server import ServerGroup
 
-MAX_ATTEMPTS = 2  # one re-run of a concurrency level when repeats disagree (CV > max_cv)
+MAX_ATTEMPTS = 2  # one re-run of a level when repeats disagree (CV > max_cv)
 IDLE_S = 10.0  # GPUs sampled with no requests in flight before each level (docs/methodology.md D-014)
+LATE_WARN_MS = 50.0  # open loop: warn when a request left this long after it was due (the client fell behind)
 
 
 def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> None:
-    levels = exp.concurrency[:1] if smoke else exp.concurrency
+    levels = exp.levels()[:1] if smoke else exp.levels()
     repeats = 1 if smoke else exp.repeats
     attempts = 1 if smoke else MAX_ATTEMPTS
-    per_level = [min(exp.num_requests(c), 8) if smoke else exp.num_requests(c) for c in levels]
+    per_level = [min(exp.num_requests(lv), 8) if smoke else exp.num_requests(lv) for lv in levels]
 
     # Fresh prompts for every warm-up and repeat, so prefix caching never reuses an earlier repeat.
     pool_size = exp.warmup_requests + attempts * repeats * sum(per_level)
     max_prompt_tokens = (exp.max_model_len or 4096) - exp.dataset.output_len
     pool = iter(load_prompts(exp.dataset, exp.model, pool_size, max_prompt_tokens))
+    arrivals = random.Random(exp.dataset.seed)  # Poisson send times, seeded like the prompts: a rerun repeats them
 
     env = env_info.collect(exp.runtime, exp.model)
     if exp.runtime_version:
@@ -51,11 +55,12 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
         asyncio.run(
             run_load(servers.urls, exp.model, _take(pool, exp.warmup_requests), exp.warmup_requests, exp.dataset.output_len)
         )
-        for concurrency, n in zip(levels, per_level):
-            _sample_idle(exp, raw_root / f"idle-c{concurrency}.csv", 1.0 if smoke else IDLE_S)
+        for level, n in zip(levels, per_level):
+            _sample_idle(exp, raw_root / f"idle-{level.label}.csv", 1.0 if smoke else IDLE_S)
             for attempt in range(attempts):
                 records = [
-                    _measure(exp, env, servers.urls, _take(pool, n), concurrency, k, raw_root) for k in range(repeats)
+                    _measure(exp, env, servers.urls, _take(pool, n), level, k, raw_root, arrivals)
+                    for k in range(repeats)
                 ]
                 tps = [r.tokens_per_s for r in records if r.tokens_per_s is not None]
                 level_cv = cv(tps) if len(tps) > 1 else 0.0
@@ -63,8 +68,9 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
                 for r in records:
                     r.notes = f"cv_tokens_per_s={level_cv:.3f}" + ("" if accepted else "; discarded")
                     append_run(r, results_dir / "runs.jsonl")
+                slo_met = [round(r.slo_attainment_pct, 1) for r in records if r.slo_attainment_pct is not None]
                 print(
-                    f"c={concurrency} attempt={attempt} tokens/s={[round(x, 1) for x in tps]} "
+                    f"{level.label} attempt={attempt} tokens/s={[round(x, 1) for x in tps]} slo_met_pct={slo_met} "
                     f"cv={level_cv:.3f} {'ok' if accepted else 'DISCARDED'}",
                     flush=True,
                 )
@@ -72,7 +78,7 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
                     break
             else:
                 if not smoke:
-                    print(f"c={concurrency}: repeats still disagree after {attempts} attempts; investigate", flush=True)
+                    print(f"{level.label}: repeats still disagree after {attempts} attempts; investigate", flush=True)
 
 
 def _measure(
@@ -80,15 +86,25 @@ def _measure(
     env: dict,
     urls: list[str],
     prompts: list[Prompt],
-    concurrency: int,
+    level: Level,
     repeat_idx: int,
     raw_root: Path,
+    arrivals: random.Random,
 ) -> RunRecord:
-    run_id = f"{exp.name}-c{concurrency}-r{repeat_idx}-{uuid.uuid4().hex[:6]}"
+    run_id = f"{exp.name}-{level.label}-r{repeat_idx}-{uuid.uuid4().hex[:6]}"
+    max_tokens = exp.dataset.output_len
+    if level.request_rate is None:
+        load = run_load(urls, exp.model, prompts, level.concurrency, max_tokens)
+    else:  # draw the send times before the measurement starts
+        send_times_s = poisson_arrivals(len(prompts), level.request_rate, arrivals)
+        load = run_poisson(urls, exp.model, prompts, send_times_s, max_tokens)
     with GpuSampler(range(exp.gpu_count)) as sampler:
-        results, wall_s = asyncio.run(run_load(urls, exp.model, prompts, concurrency, exp.dataset.output_len))
-    s = summarize(results, wall_s)
+        results, wall_s = asyncio.run(load)
+    s = summarize(results, wall_s, exp.slo)
     energy_j = energy_joules(sampler.samples)
+    late_ms = max(((r.start_s - r.scheduled_s) * 1000 for r in results if r.scheduled_s is not None), default=0.0)
+    if late_ms > LATE_WARN_MS:
+        print(f"{run_id}: a request left {late_ms:.0f} ms after it was due; the client may be the bottleneck", flush=True)
 
     run_dir = raw_root / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -118,14 +134,21 @@ def _measure(
         tp=exp.tp,
         dp=exp.dp,
         features=exp.features(),
-        concurrency=concurrency,
+        concurrency=level.concurrency,
+        request_rate=level.request_rate,
         input_len=s.mean_prompt_tokens,
         output_len=s.mean_output_tokens,
         ttft_p50_ms=s.ttft_p50_ms,
         ttft_p99_ms=s.ttft_p99_ms,
         itl_p50_ms=s.itl_p50_ms,
+        tpot_p50_ms=s.tpot_p50_ms,
+        tpot_p99_ms=s.tpot_p99_ms,
         tokens_per_s=s.tokens_per_s,
         req_per_s=s.req_per_s,
+        slo_ttft_ms=exp.slo.ttft_ms,
+        slo_tpot_ms=exp.slo.tpot_ms,
+        slo_attainment_pct=s.slo_attainment_pct,
+        goodput_req_per_s=s.goodput_req_per_s,
         gpu_util_pct=statistics.fmean(util) if util else None,
         vram_gb=sampler.peak_vram_gb(),
         avg_power_w=energy_j / sampler.duration_s if sampler.duration_s > 0 else None,
@@ -149,10 +172,14 @@ def _take(pool: Iterator[Prompt], n: int) -> list[Prompt]:
 def _write_requests_csv(results: list[RequestResult], path: Path) -> None:
     with open(path, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["request_id", "error", "prompt_tokens", "output_tokens", "start_s", "end_s", "chunk_times_s"])
+        writer.writerow(
+            ["request_id", "error", "prompt_tokens", "output_tokens", "scheduled_s", "start_s", "end_s", "chunk_times_s"]
+        )
         for r in results:
+            scheduled = "" if r.scheduled_s is None else r.scheduled_s
             writer.writerow(
-                [r.request_id, r.error or "", r.prompt_tokens, r.output_tokens, r.start_s, r.end_s, json.dumps(r.chunk_times_s)]
+                [r.request_id, r.error or "", r.prompt_tokens, r.output_tokens, scheduled, r.start_s, r.end_s,
+                 json.dumps(r.chunk_times_s)]
             )
 
 

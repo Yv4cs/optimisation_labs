@@ -23,7 +23,7 @@ env:  ## print GPU, driver, CUDA and runtime versions
 test:  ## unit tests (no GPU needed)
 	$(PYTHON) -m pytest -q
 
-smoke:  ## 1 concurrency level, 1 repeat, few requests; logs to results/smoke/
+smoke:  ## first level only, 1 repeat, 8 requests; logs to results/smoke/
 	$(PYTHON) -m infer_lab.runner --exp $(EXP) --smoke
 
 bench:  ## full sweep for EXP; appends to results/runs.jsonl

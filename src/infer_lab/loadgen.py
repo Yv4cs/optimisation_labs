@@ -1,9 +1,11 @@
-"""Async load generator: N simulated users streaming completions from an OpenAI-compatible server."""
+"""Async load generator: streaming completions from an OpenAI-compatible server, sent by N simulated users
+(closed loop) or at random arrival times (open loop)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
 from dataclasses import dataclass, field
 
@@ -17,6 +19,7 @@ class RequestResult:
     request_id: int
     prompt_tokens: int
     output_tokens: int = 0
+    scheduled_s: float | None = None  # open loop: perf_counter() time the request was due; None in closed loop
     start_s: float = 0.0  # time.perf_counter() just before the request is sent
     chunk_times_s: list[float] = field(default_factory=list)  # perf_counter() at each chunk carrying text
     end_s: float = 0.0
@@ -109,6 +112,50 @@ async def run_load(
 
         t0 = time.perf_counter()
         results = await asyncio.gather(*(one_user_turn(i, p) for i, p in enumerate(prompts)))
+        wall_time_s = time.perf_counter() - t0
+
+    return list(results), wall_time_s
+
+
+def poisson_arrivals(n: int, rate: float, rng: random.Random) -> list[float]:
+    """Send times, in seconds from the start, of n requests arriving at random at `rate` per second.
+
+    Given n arrivals of a Poisson process in a window, their times are n sorted uniform draws over it. With a
+    window n / rate long, arrivals are as bursty as Poisson arrivals and every run offers exactly `rate`
+    requests per second (docs/methodology.md D-015).
+    """
+    window_s = n / rate
+    return sorted(rng.uniform(0, window_s) for _ in range(n))
+
+
+async def run_poisson(
+    base_urls: list[str],
+    model: str,
+    prompts: list[Prompt],
+    send_times_s: list[float],
+    max_tokens: int,
+    transport: httpx.AsyncBaseTransport | None = None,  # tests pass a mock server
+) -> tuple[list[RequestResult], float]:
+    """Send prompt i at send_times_s[i] seconds after the start, whether or not earlier replies have arrived.
+
+    Open loop: a server that falls behind builds a queue, as it would with real users. Nothing on the client
+    limits requests in flight and the connection pool is unbounded, so any waiting happens in the server.
+    wall_time_s runs from the start of the schedule to the last finish.
+    """
+    limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
+
+    async with httpx.AsyncClient(timeout=None, limits=limits, transport=transport) as client:
+
+        async def one_arrival(i: int, prompt: Prompt, due_s: float) -> RequestResult:
+            await asyncio.sleep(max(0.0, due_s - time.perf_counter()))
+            result = await send_request(client, base_urls[i % len(base_urls)], model, prompt, max_tokens, i)
+            result.scheduled_s = due_s
+            return result
+
+        t0 = time.perf_counter()
+        results = await asyncio.gather(
+            *(one_arrival(i, p, t0 + at) for i, (p, at) in enumerate(zip(prompts, send_times_s, strict=True)))
+        )
         wall_time_s = time.perf_counter() - t0
 
     return list(results), wall_time_s

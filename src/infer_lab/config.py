@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
+
+from .schema import level_label
 
 Precision = Literal["fp16", "bf16", "fp8", "awq-int4"]
 
@@ -25,6 +28,27 @@ class DatasetSpec(BaseModel):
         if self.kind != "sharegpt" and self.input_len is None:
             raise ValueError(f"dataset.input_len is required for kind={self.kind}")
         return self
+
+
+class Slo(BaseModel):
+    """Per-request latency limits. A request meets the SLO when it succeeds within both (docs/methodology.md D-015)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ttft_ms: float = 2000
+    tpot_ms: float = 100
+
+
+@dataclass(frozen=True)
+class Level:
+    """A sweep point: `concurrency` requests always in flight, or Poisson arrivals at `request_rate` per second."""
+
+    concurrency: int | None = None
+    request_rate: float | None = None
+
+    @property
+    def label(self) -> str:
+        return level_label(self.concurrency, self.request_rate)
 
 
 class Experiment(BaseModel):
@@ -46,13 +70,23 @@ class Experiment(BaseModel):
     pod_hourly_usd: float = 0.0  # Kaggle is free
     port: int = 8000
 
-    concurrency: list[int]
+    # The sweep: closed loop (`concurrency`, N requests always in flight) or open loop (`request_rates`, Poisson
+    # arrivals per second, docs/methodology.md D-015). An experiment sets one of the two.
+    concurrency: list[int] = Field(default_factory=list)
+    request_rates: list[PositiveFloat] = Field(default_factory=list)
+    slo: Slo = Field(default_factory=Slo)
     dataset: DatasetSpec
     min_requests: int = 32
     requests_per_slot: int = 4
     warmup_requests: int = 16
     repeats: int = Field(default=3, ge=1)
     max_cv: float = 0.05
+
+    @model_validator(mode="after")
+    def _one_kind_of_load(self) -> Experiment:
+        if bool(self.concurrency) == bool(self.request_rates):
+            raise ValueError("set exactly one of concurrency (closed loop) or request_rates (Poisson arrivals)")
+        return self
 
     @property
     def gpu_count(self) -> int:
@@ -72,9 +106,15 @@ class Experiment(BaseModel):
             out.append("args=" + " ".join(self.extra_server_args))
         return out
 
-    def num_requests(self, concurrency: int) -> int:
-        """Enough requests that the server spends most of the run at the target concurrency."""
-        return max(self.min_requests, self.requests_per_slot * concurrency)
+    def levels(self) -> list[Level]:
+        return [Level(concurrency=c) for c in self.concurrency] + [Level(request_rate=q) for q in self.request_rates]
+
+    def num_requests(self, level: Level) -> int:
+        """Closed loop: enough that the server spends most of the run at the target concurrency (D-006).
+        Poisson: min_requests at every rate, enough for a p99 (D-015)."""
+        if level.concurrency is None:
+            return self.min_requests
+        return max(self.min_requests, self.requests_per_slot * level.concurrency)
 
 
 def load_experiment(path: Path | str) -> Experiment:
