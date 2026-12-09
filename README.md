@@ -29,7 +29,7 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 | [TensorRT-LLM 1.2.1 halves at 256 requests](docs/findings.md#f4) with default settings: CUDA graphs are captured only up to batch 128, and the GPU is busy 43% of the time | H100 |
 | [Prefix caching doubles throughput](docs/findings.md#f5) with a shared 1,024-token prompt: TTFT p50 152 s → 9.4 s, energy per token halved | T4 |
 | [KV-cache becomes the limit only with long prompts](docs/findings.md#f6): 44% full with short chat prompts at 256 requests, 94–98% with long ones | T4 |
-| [Tensor parallel beats replicas until the GPU is compute-bound](docs/findings.md#f7): 2.3× faster for one user, 17% slower at 256 requests | 2× T4 |
+| [Tensor parallel beats replicas until the GPU is compute-bound](docs/findings.md#f7): 2.3× faster for one user, 14% slower at 256 requests | 2× T4 |
 | [The H100 is 12–29× faster than a T4 but only 3× more energy-efficient](docs/findings.md#f8); both run at their power cap under full load | T4, H100 |
 | [A busy H100 is a flat load just under its 700 W limit](docs/findings.md#f10): going from 256 to 64 requests saves 6% of power and costs 48% of throughput | H100, T4 |
 
