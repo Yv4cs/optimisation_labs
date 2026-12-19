@@ -63,12 +63,14 @@ Model revisions and exact commands are in [docs/recipes.md](docs/recipes.md).
 ## Reproduce
 
 ```bash
-make setup                                              # on a GPU box (Kaggle T4 or RunPod)
-make env                                                # GPU, driver, CUDA, runtime versions
-make test                                               # unit tests, no GPU needed
-make smoke EXP=configs/experiments/t4_qwen3b_fp16.yaml  # plumbing check
-make bench EXP=configs/experiments/t4_qwen3b_fp16.yaml  # full sweep → results/runs.jsonl
-make profiles                                           # power profile of every run, no GPU needed
+make setup                                                # on a GPU box (Kaggle T4 or RunPod)
+make env                                                  # GPU, driver, CUDA, runtime versions
+make test                                                 # unit tests, no GPU needed
+make smoke EXP=configs/experiments/t4_qwen3b_fp16.yaml    # plumbing check
+make bench EXP=configs/experiments/t4_qwen3b_fp16.yaml    # full sweep → results/runs.jsonl
+make accuracy EXP=configs/experiments/t4_qwen3b_awq.yaml  # GSM8K through the same server → results/accuracy.jsonl
+make gate                                                 # each experiment against its accuracy reference
+make profiles                                             # power profile of every run, no GPU needed
 ```
 
 On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.

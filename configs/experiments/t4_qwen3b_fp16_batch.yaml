@@ -1,0 +1,25 @@
+# Offline batch job (docs/methodology.md D-016): the whole job is sent at once and the server batches it as it likes.
+# There is no latency target; what counts is tokens/s and energy over the whole job, including its tail.
+# Long input, short output, like summarising documents: mostly prefill, where the chat baseline (t4_qwen3b_fp16.yaml)
+# is mostly decode. Same model and server settings as that baseline.
+name: t4-qwen2.5-3b-fp16-vllm-batch
+milestone: M6
+runtime: vllm
+model: Qwen/Qwen2.5-3B-Instruct
+precision: fp16  # T4 has no BF16 support
+workload: batch
+tp: 1
+dp: 1
+max_model_len: 4096
+prefix_caching: false
+interconnect: PCIe
+pod_hourly_usd: 0.0
+
+concurrency: [256]  # the job size: every request is in flight from the start
+dataset:
+  kind: long_context  # synthetic text of exactly input_len tokens, each with a unique first line
+  input_len: 1024
+  output_len: 128
+warmup_requests: 16
+repeats: 3
+max_cv: 0.05

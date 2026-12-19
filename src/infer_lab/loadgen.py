@@ -1,17 +1,21 @@
-"""Async load generator: streaming completions from an OpenAI-compatible server, sent by N simulated users
-(closed loop) or at random arrival times (open loop)."""
+"""Async load generator: streaming completions (or embeddings) from an OpenAI-compatible server, sent by N simulated
+users (closed loop) or at random arrival times (open loop)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import math
 import random
 import time
 from dataclasses import dataclass, field
+from typing import Literal
 
 import httpx
 
 from .datasets import Prompt
+
+Endpoint = Literal["completions", "embeddings"]
 
 
 @dataclass
@@ -86,12 +90,61 @@ async def send_request(
     return result
 
 
+async def send_embedding(
+    client: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    prompt: Prompt,
+    request_id: int,
+) -> RequestResult:
+    """Send one embeddings request and time it. Never raises: failures go in `error`.
+
+    The reply arrives whole, so there are no chunks and no output tokens. prompt_tokens becomes the server's count
+    from `usage`, which includes any token the server appends (docs/methodology.md D-016).
+    """
+    result = RequestResult(request_id=request_id, prompt_tokens=prompt.prompt_tokens)
+    body = {"model": model, "input": prompt.text}
+    result.start_s = time.perf_counter()
+    try:
+        resp = await client.post(f"{base_url}/v1/embeddings", json=body)
+        result.end_s = time.perf_counter()  # the reply is complete; parsing it is not timed
+        if resp.status_code != 200:
+            result.error = f"HTTP {resp.status_code}: {resp.text[:200]}"
+            return result
+        reply = resp.json()
+        vector = reply["data"][0]["embedding"]
+        result.prompt_tokens = reply["usage"]["prompt_tokens"]
+        # An FP16 overflow comes back as NaN (or null), not as an HTTP error.
+        if not vector or any(x is None or not math.isfinite(x) for x in vector):
+            result.error = "embedding is empty or not finite"
+    except Exception as e:
+        result.error = f"{type(e).__name__}: {e}"[:200]
+    finally:
+        result.end_s = result.end_s or time.perf_counter()
+    return result
+
+
+async def _send(
+    client: httpx.AsyncClient,
+    endpoint: Endpoint,
+    base_url: str,
+    model: str,
+    prompt: Prompt,
+    max_tokens: int,
+    request_id: int,
+) -> RequestResult:
+    if endpoint == "embeddings":
+        return await send_embedding(client, base_url, model, prompt, request_id)
+    return await send_request(client, base_url, model, prompt, max_tokens, request_id)
+
+
 async def run_load(
     base_urls: list[str],
     model: str,
     prompts: list[Prompt],
     concurrency: int,
     max_tokens: int,
+    endpoint: Endpoint = "completions",
 ) -> tuple[list[RequestResult], float]:
     """Send every prompt with at most `concurrency` requests in flight; return (results, wall_time_s).
 
@@ -108,7 +161,7 @@ async def run_load(
         async def one_user_turn(i: int, prompt: Prompt) -> RequestResult:
             async with semaphore:
                 url = base_urls[i % len(base_urls)]
-                return await send_request(client, url, model, prompt, max_tokens, i)
+                return await _send(client, endpoint, url, model, prompt, max_tokens, i)
 
         t0 = time.perf_counter()
         results = await asyncio.gather(*(one_user_turn(i, p) for i, p in enumerate(prompts)))
@@ -134,6 +187,7 @@ async def run_poisson(
     prompts: list[Prompt],
     send_times_s: list[float],
     max_tokens: int,
+    endpoint: Endpoint = "completions",
     transport: httpx.AsyncBaseTransport | None = None,  # tests pass a mock server
 ) -> tuple[list[RequestResult], float]:
     """Send prompt i at send_times_s[i] seconds after the start, whether or not earlier replies have arrived.
@@ -148,7 +202,7 @@ async def run_poisson(
 
         async def one_arrival(i: int, prompt: Prompt, due_s: float) -> RequestResult:
             await asyncio.sleep(max(0.0, due_s - time.perf_counter()))
-            result = await send_request(client, base_urls[i % len(base_urls)], model, prompt, max_tokens, i)
+            result = await _send(client, endpoint, base_urls[i % len(base_urls)], model, prompt, max_tokens, i)
             result.scheduled_s = due_s
             return result
 

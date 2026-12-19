@@ -75,7 +75,19 @@ def test_summarize_uses_successful_requests_only():
     assert s.ttft_p50_ms == pytest.approx(200.0)  # median of 100 and 300
     assert s.itl_p50_ms == pytest.approx(100.0)  # pooled gaps: [100] + [100, 100]
     assert s.tpot_p50_ms == pytest.approx(100.0)
+    assert s.e2e_p50_ms == pytest.approx(350.0)  # median of 200 and 500
+    assert s.input_tokens_per_s == pytest.approx(30.0)
     assert s.slo_attainment_pct is None  # no SLO given
+
+
+def test_embeddings_have_latency_and_input_throughput_but_no_token_timings():
+    replies = [RequestResult(i, prompt_tokens=513, start_s=0.0, end_s=0.1 * (i + 1)) for i in range(3)]
+    s = summarize(replies, wall_time_s=0.5)
+
+    assert s.input_tokens == 1539 and s.input_tokens_per_s == pytest.approx(3078.0)
+    assert s.e2e_p50_ms == pytest.approx(200.0)
+    assert s.req_per_s == pytest.approx(6.0)
+    assert [s.ttft_p50_ms, s.itl_p50_ms, s.tpot_p50_ms, s.tokens_per_s, s.mean_output_tokens] == [None] * 5
 
 
 def test_summarize_with_no_success_is_not_measured():

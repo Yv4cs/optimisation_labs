@@ -9,7 +9,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
-from .schema import level_label
+from .schema import Workload, level_label
 
 Precision = Literal["fp16", "bf16", "fp8", "awq-int4"]
 
@@ -20,7 +20,7 @@ class DatasetSpec(BaseModel):
     kind: Literal["sharegpt", "long_context", "shared_prefix"]
     # long_context: prompt length in tokens; shared_prefix: length of the prefix every request shares
     input_len: int | None = None
-    output_len: int = 256  # every request generates exactly this many tokens (ignore_eos)
+    output_len: int = 256  # every request generates exactly this many tokens (ignore_eos); 0 for embeddings
     seed: int = 0
 
     @model_validator(mode="after")
@@ -59,6 +59,8 @@ class Experiment(BaseModel):
     runtime: Literal["vllm", "sglang", "trtllm"]
     model: str
     precision: Precision
+    workload: Workload = "chat"  # batch and embeddings change how requests are sent (docs/methodology.md D-016)
+    accuracy_reference: str | None = None  # experiment whose accuracy this one must keep (docs/methodology.md D-017)
     tp: int = Field(default=1, ge=1)
     dp: int = Field(default=1, ge=1)  # independent replicas, one server each
     max_num_seqs: int | None = None
@@ -88,6 +90,14 @@ class Experiment(BaseModel):
             raise ValueError("set exactly one of concurrency (closed loop) or request_rates (Poisson arrivals)")
         return self
 
+    @model_validator(mode="after")
+    def _workload_fits_the_load(self) -> Experiment:
+        if self.workload == "batch" and self.request_rates:
+            raise ValueError("a batch job sends every request at once: set concurrency to the job size")
+        if self.workload == "embeddings" and self.dataset.output_len != 0:
+            raise ValueError("embeddings generate no tokens: set dataset.output_len to 0")
+        return self
+
     @property
     def gpu_count(self) -> int:
         return self.tp * self.dp
@@ -111,9 +121,11 @@ class Experiment(BaseModel):
 
     def num_requests(self, level: Level) -> int:
         """Closed loop: enough that the server spends most of the run at the target concurrency (D-006).
-        Poisson: min_requests at every rate, enough for a p99 (D-015)."""
+        Poisson: min_requests at every rate, enough for a p99 (D-015). Batch: the level is the job size (D-016)."""
         if level.concurrency is None:
             return self.min_requests
+        if self.workload == "batch":
+            return level.concurrency
         return max(self.min_requests, self.requests_per_slot * level.concurrency)
 
 

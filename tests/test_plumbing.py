@@ -60,8 +60,15 @@ def test_poisson_record_has_a_rate_instead_of_a_concurrency(tmp_path):
         _record(request_rate=1.5)  # concurrency=1 is set as well
 
 
+def test_runs_recorded_before_the_new_fields_still_load():
+    runs = load_runs(EXAMPLE.parent.parent.parent / "results/runs.jsonl")
+    assert len(runs) >= 240
+    assert runs[0].workload is None and runs[0].e2e_p50_ms is None  # not recorded then, so not measured
+
+
 def test_example_experiment_loads():
     exp = load_experiment(EXAMPLE)
+    assert exp.workload == "chat"
     assert exp.gpu_count == 1
     assert exp.num_requests(Level(concurrency=1)) == 32
     assert exp.num_requests(Level(concurrency=256)) == 1024
@@ -73,6 +80,26 @@ def test_poisson_experiment_sweeps_rates():
     assert [lv.label for lv in exp.levels()] == ["q0.5", "q1", "q1.5", "q2", "q2.5", "q3"]
     assert {exp.num_requests(lv) for lv in exp.levels()} == {300}
     assert (exp.slo.ttft_ms, exp.slo.tpot_ms) == (2000, 100)
+
+
+def test_batch_job_is_sent_at_once():
+    exp = load_experiment(EXAMPLE.parent / "t4_qwen3b_fp16_batch.yaml")
+    [level] = exp.levels()
+    assert exp.workload == "batch"
+    assert exp.num_requests(level) == level.concurrency == 256
+    with pytest.raises(ValidationError):  # random arrivals are not a batch job
+        Experiment.model_validate({**exp.model_dump(exclude={"concurrency"}), "request_rates": [1.0]})
+
+
+def test_embeddings_generate_nothing_and_are_served_as_a_pooling_model():
+    exp = load_experiment(EXAMPLE.parent / "t4_qwen3-embedding-0.6b_fp16.yaml")
+    assert exp.workload == "embeddings" and exp.dataset.output_len == 0
+    cmd = build_command(exp, 8000)
+    assert cmd[cmd.index("--runner") + 1] == "pooling" and cmd[cmd.index("--convert") + 1] == "embed"
+    data = exp.model_dump()
+    data["dataset"]["output_len"] = 256
+    with pytest.raises(ValidationError):
+        Experiment.model_validate(data)
 
 
 @pytest.mark.parametrize("load", [{}, {"concurrency": [1], "request_rates": [1.0]}], ids=["neither", "both"])

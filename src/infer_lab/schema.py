@@ -12,6 +12,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Runtime = Literal["vllm", "sglang", "trtllm"]
+# The traffic an experiment stands for; capacity and energy are planned per template (docs/methodology.md D-016).
+Workload = Literal["chat", "rag", "agentic", "batch", "embeddings"]
 
 
 def level_label(concurrency: int | None, request_rate: float | None) -> str:
@@ -52,7 +54,8 @@ class RunRecord(BaseModel):
     concurrency: int | None = Field(default=None, ge=1)
     request_rate: float | None = Field(default=None, gt=0)  # mean Poisson arrivals per second
 
-    # workload (measured means, in tokens)
+    # workload: its template (None for runs recorded before 2026-12-19) and measured means, in tokens
+    workload: Workload | None = None
     input_len: float | None = None
     output_len: float | None = None
 
@@ -62,7 +65,10 @@ class RunRecord(BaseModel):
     itl_p50_ms: float | None = None
     tpot_p50_ms: float | None = None
     tpot_p99_ms: float | None = None
+    e2e_p50_ms: float | None = None  # from sending a request to the end of its reply
+    e2e_p99_ms: float | None = None
     tokens_per_s: float | None = None
+    input_tokens_per_s: float | None = None  # prompt tokens of successful requests / wall time
     req_per_s: float | None = None
     slo_ttft_ms: float | None = None  # the limits the next two fields were computed with
     slo_tpot_ms: float | None = None
@@ -72,6 +78,7 @@ class RunRecord(BaseModel):
     vram_gb: float | None = None
     avg_power_w: float | None = None
     joules_per_token: float | None = None
+    joules_per_input_token: float | None = None  # embeddings only, where reading the input is all the work
     accuracy: dict[str, float] = Field(default_factory=dict)
     cost_usd: float | None = None
     notes: str = ""
@@ -87,7 +94,8 @@ class RunRecord(BaseModel):
         return level_label(self.concurrency, self.request_rate)
 
 
-def append_run(record: RunRecord, path: Path | str = "results/runs.jsonl") -> None:
+def append_run(record: BaseModel, path: Path | str = "results/runs.jsonl") -> None:
+    """One JSON line per record; accuracy.py appends its own records to results/accuracy.jsonl the same way."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as f:

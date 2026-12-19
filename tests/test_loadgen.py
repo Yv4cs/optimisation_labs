@@ -3,9 +3,10 @@ import json
 import random
 
 import httpx
+import pytest
 
 from infer_lab.datasets import Prompt
-from infer_lab.loadgen import poisson_arrivals, run_poisson, send_request
+from infer_lab.loadgen import poisson_arrivals, run_poisson, send_embedding, send_request
 from infer_lab.metrics import cv
 
 PROMPT = Prompt("Hello", 1)
@@ -68,6 +69,40 @@ def test_missing_usage_is_a_failure():
     assert not r.ok
 
 
+def _embed(handler):
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await send_embedding(client, "http://test", "m", PROMPT, request_id=3)
+
+    return asyncio.run(go())
+
+
+def test_embedding_is_timed_and_counted_by_the_server():
+    seen = {}
+
+    def handler(req):
+        seen.update(path=req.url.path, **json.loads(req.content))
+        return httpx.Response(200, json={"data": [{"embedding": [0.6, 0.8]}], "usage": {"prompt_tokens": 2}})
+
+    r = _embed(handler)
+    assert r.ok and r.request_id == 3
+    assert (seen["path"], seen["input"]) == ("/v1/embeddings", "Hello")
+    assert r.prompt_tokens == 2  # the server's count, with the end-of-text token it appends to the 1 sent
+    assert r.output_tokens == 0 and r.chunk_times_s == [] and r.start_s <= r.end_s
+
+
+@pytest.mark.parametrize("vector", ["[0.1,null]", "[0.1,NaN]", "[]"], ids=["null", "nan", "empty"])
+def test_broken_embedding_is_a_failure(vector):
+    body = f'{{"data":[{{"embedding":{vector}}}],"usage":{{"prompt_tokens":1}}}}'
+    r = _embed(lambda req: httpx.Response(200, content=body.encode()))
+    assert not r.ok and "finite" in r.error
+
+
+def test_embedding_http_error_is_recorded_not_raised():
+    r = _embed(lambda req: httpx.Response(400, text="input too long"))
+    assert not r.ok and "400" in r.error and r.end_s >= r.start_s
+
+
 def test_poisson_arrivals_offer_exactly_the_rate():
     times = poisson_arrivals(300, 2.0, random.Random(0))
     assert len(times) == 300 and times == sorted(times)
@@ -97,3 +132,19 @@ def test_open_loop_sends_on_schedule_without_waiting_for_replies():
     assert all(abs(r.start_s - r.scheduled_s) < 0.05 for r in results)  # each left when it was due,
     assert results[2].start_s < results[0].end_s  # while the first reply was still pending
     assert wall_s < 1.0  # 0.2 s of arrivals + one 0.5 s reply, not three replies in a row
+
+
+def test_load_can_be_embeddings():
+    paths = []
+
+    def handler(req):
+        paths.append(req.url.path)
+        return httpx.Response(200, json={"data": [{"embedding": [1.0]}], "usage": {"prompt_tokens": 1}})
+
+    results, _ = asyncio.run(
+        run_poisson(
+            ["http://a"], "m", [PROMPT] * 2, [0.0, 0.0], max_tokens=0, endpoint="embeddings",
+            transport=httpx.MockTransport(handler),
+        )
+    )
+    assert all(r.ok for r in results) and paths == ["/v1/embeddings"] * 2

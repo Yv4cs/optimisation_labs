@@ -21,7 +21,7 @@ from pathlib import Path
 from . import env_info
 from .config import Experiment, Level, load_experiment
 from .datasets import Prompt, load_prompts
-from .loadgen import RequestResult, poisson_arrivals, run_load, run_poisson
+from .loadgen import Endpoint, RequestResult, poisson_arrivals, run_load, run_poisson
 from .metrics import cv, summarize
 from .power import GpuSampler, energy_joules
 from .schema import RunRecord, append_run
@@ -43,6 +43,8 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
     max_prompt_tokens = (exp.max_model_len or 4096) - exp.dataset.output_len
     pool = iter(load_prompts(exp.dataset, exp.model, pool_size, max_prompt_tokens))
     arrivals = random.Random(exp.dataset.seed)  # Poisson send times, seeded like the prompts: a rerun repeats them
+    # What the CV gate compares between repeats: tokens generated, or for embeddings tokens read (D-016).
+    throughput = "input_tokens_per_s" if exp.workload == "embeddings" else "tokens_per_s"
 
     env = env_info.collect(exp.runtime, exp.model)
     if exp.runtime_version:
@@ -52,8 +54,9 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
 
     with ServerGroup(exp, raw_root) as servers:
         print(f"warm-up: {exp.warmup_requests} requests", flush=True)
+        warmup = _take(pool, exp.warmup_requests)
         asyncio.run(
-            run_load(servers.urls, exp.model, _take(pool, exp.warmup_requests), exp.warmup_requests, exp.dataset.output_len)
+            run_load(servers.urls, exp.model, warmup, exp.warmup_requests, exp.dataset.output_len, _endpoint(exp))
         )
         for level, n in zip(levels, per_level):
             _sample_idle(exp, raw_root / f"idle-{level.label}.csv", 1.0 if smoke else IDLE_S)
@@ -62,16 +65,16 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
                     _measure(exp, env, servers.urls, _take(pool, n), level, k, raw_root, arrivals)
                     for k in range(repeats)
                 ]
-                tps = [r.tokens_per_s for r in records if r.tokens_per_s is not None]
+                tps = [getattr(r, throughput) for r in records if getattr(r, throughput) is not None]
                 level_cv = cv(tps) if len(tps) > 1 else 0.0
                 accepted = len(tps) == repeats and level_cv <= exp.max_cv
                 for r in records:
-                    r.notes = f"cv_tokens_per_s={level_cv:.3f}" + ("" if accepted else "; discarded")
+                    r.notes = f"cv_{throughput}={level_cv:.3f}" + ("" if accepted else "; discarded")
                     append_run(r, results_dir / "runs.jsonl")
                 slo_met = [round(r.slo_attainment_pct, 1) for r in records if r.slo_attainment_pct is not None]
                 print(
-                    f"{level.label} attempt={attempt} tokens/s={[round(x, 1) for x in tps]} slo_met_pct={slo_met} "
-                    f"cv={level_cv:.3f} {'ok' if accepted else 'DISCARDED'}",
+                    f"{level.label} attempt={attempt} {throughput}={[round(x, 1) for x in tps]} "
+                    f"slo_met_pct={slo_met} cv={level_cv:.3f} {'ok' if accepted else 'DISCARDED'}",
                     flush=True,
                 )
                 if accepted:
@@ -94,13 +97,16 @@ def _measure(
     run_id = f"{exp.name}-{level.label}-r{repeat_idx}-{uuid.uuid4().hex[:6]}"
     max_tokens = exp.dataset.output_len
     if level.request_rate is None:
-        load = run_load(urls, exp.model, prompts, level.concurrency, max_tokens)
+        load = run_load(urls, exp.model, prompts, level.concurrency, max_tokens, _endpoint(exp))
     else:  # draw the send times before the measurement starts
         send_times_s = poisson_arrivals(len(prompts), level.request_rate, arrivals)
-        load = run_poisson(urls, exp.model, prompts, send_times_s, max_tokens)
+        load = run_poisson(urls, exp.model, prompts, send_times_s, max_tokens, _endpoint(exp))
     with GpuSampler(range(exp.gpu_count)) as sampler:
         results, wall_s = asyncio.run(load)
-    s = summarize(results, wall_s, exp.slo)
+    embeddings = exp.workload == "embeddings"
+    # A batch job has no latency target, and an embedding has no first token or time per token (D-016).
+    slo = None if exp.workload in ("batch", "embeddings") else exp.slo
+    s = summarize(results, wall_s, slo)
     energy_j = energy_joules(sampler.samples)
     late_ms = max(((r.start_s - r.scheduled_s) * 1000 for r in results if r.scheduled_s is not None), default=0.0)
     if late_ms > LATE_WARN_MS:
@@ -136,6 +142,7 @@ def _measure(
         features=exp.features(),
         concurrency=level.concurrency,
         request_rate=level.request_rate,
+        workload=exp.workload,
         input_len=s.mean_prompt_tokens,
         output_len=s.mean_output_tokens,
         ttft_p50_ms=s.ttft_p50_ms,
@@ -143,18 +150,26 @@ def _measure(
         itl_p50_ms=s.itl_p50_ms,
         tpot_p50_ms=s.tpot_p50_ms,
         tpot_p99_ms=s.tpot_p99_ms,
+        e2e_p50_ms=s.e2e_p50_ms,
+        e2e_p99_ms=s.e2e_p99_ms,
         tokens_per_s=s.tokens_per_s,
+        input_tokens_per_s=s.input_tokens_per_s,
         req_per_s=s.req_per_s,
-        slo_ttft_ms=exp.slo.ttft_ms,
-        slo_tpot_ms=exp.slo.tpot_ms,
+        slo_ttft_ms=slo.ttft_ms if slo is not None else None,
+        slo_tpot_ms=slo.tpot_ms if slo is not None else None,
         slo_attainment_pct=s.slo_attainment_pct,
         goodput_req_per_s=s.goodput_req_per_s,
         gpu_util_pct=statistics.fmean(util) if util else None,
         vram_gb=sampler.peak_vram_gb(),
         avg_power_w=energy_j / sampler.duration_s if sampler.duration_s > 0 else None,
         joules_per_token=energy_j / s.output_tokens if s.output_tokens else None,
+        joules_per_input_token=energy_j / s.input_tokens if embeddings and s.input_tokens else None,
         cost_usd=exp.pod_hourly_usd * wall_s / 3600,
     )
+
+
+def _endpoint(exp: Experiment) -> Endpoint:
+    return "embeddings" if exp.workload == "embeddings" else "completions"
 
 
 def _sample_idle(exp: Experiment, path: Path, seconds: float) -> None:

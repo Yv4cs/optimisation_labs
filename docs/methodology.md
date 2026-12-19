@@ -138,3 +138,44 @@ ones have finished, so a server that falls behind builds a queue, as it would in
   about 2,400 tokens, 1.5% of the ShareGPT prompts used, miss 2 s even on an idle server; 99% attainment may be out
   of reach on a T4 at any rate. At H100 rates 300 requests arrive within seconds, so H100 sweeps need more requests
   per rate to keep the arrival window long compared with a request's lifetime.
+
+## D-016 Workload templates: batch and embeddings
+How much one GPU can serve, and at what energy, depends on what the traffic is, so every experiment names its template
+(`workload`): chat (ShareGPT, the default), RAG (long prompts), agentic (a long prefix shared by every request), batch
+or embeddings. Runs recorded before 2026-12-19 have no `workload`; their `features` name the dataset when it was not
+ShareGPT.
+- **Batch.** An offline job: the level is the job size and every request is sent at once, so the server batches them
+  as it likes. There is no latency target and no SLO is recorded; what counts is tokens per second and energy per
+  token over the whole job, including the tail where the last requests finish. The T4 job is 256 synthetic documents
+  of 1,024 tokens, each answered in 128 tokens, so most of the work is prefill, while the chat baseline (about 250
+  tokens in, 256 out) is mostly decode. Requests go through the same HTTP server as every other workload rather than
+  vLLM's offline `LLM.generate`, so the measurement path is the same.
+- **Embeddings.** `Qwen/Qwen3-Embedding-0.6B` through `/v1/embeddings`, served by vLLM as a pooling model
+  (`--runner pooling --convert embed`), one 512-token chunk per request. Embedding is prefill only: there is no first
+  token and no time per output token, so these runs record request latency, input tokens per second and energy per
+  input token (`joules_per_input_token`), and the CV gate (D-004) compares input tokens per second. The token count is
+  the server's (`usage.prompt_tokens`), which includes the end-of-text token it appends. The checkpoint is BF16, which
+  a T4 runs in FP16, so a reply containing NaN or infinity counts as a failed request.
+- **Recorded for every run from now on:** `workload`, latency from sending a request to the end of its reply
+  (`e2e_p50_ms`, `e2e_p99_ms`) and `input_tokens_per_s`.
+
+## D-017 Accuracy gate
+A cheaper precision is only useful if the answers stay right. `make accuracy EXP=…` serves the experiment as for a
+benchmark and runs [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) 0.4.13 against it.
+- **Task.** GSM8K, 1,319 grade-school maths questions, as lm-eval defines it: 5 worked examples in each prompt, greedy
+  decoding, and exact match on the number after `####` (`strict-match`). Prompts are raw text with no chat template,
+  as in D-003. lm-eval's looser score, which takes any number in the reply, is kept for comparison. Each run appends a
+  line to `results/accuracy.jsonl` with the result of every question; lm-eval's own log is kept, compressed, in
+  `results/raw/`.
+- **Gate.** An experiment names the experiment it is held to (`accuracy_reference`; AWQ-INT4 is held to FP16). It
+  passes if its accuracy is at least 99% of the reference's, the target
+  [MLPerf Inference](https://github.com/mlcommons/inference_policies/blob/master/inference_rules.adoc) sets against
+  FP16 or FP32 references, GSM8K included. The comparison uses the reference's first full run, and only if both runs
+  sent the same prompts (`prompts_sha`).
+- **Paired test.** Both runs answer the same questions, so `make gate` counts the questions only one of them got right
+  and applies an exact McNemar test, with a 95% interval for the difference. At 70% accuracy the gate's margin is 0.7
+  points, about 9 questions, so GSM8K alone cannot confirm a pass or a fail statistically. As in MLPerf, the gate
+  applies to the measured accuracy; the test says whether the difference is more than chance.
+- **Run-to-run noise.** Greedy decoding is not bit-exact across batches: which requests share a batch changes the
+  arithmetic slightly and can flip an answer. lm-eval keeps 64 requests in flight in every run, and the reference is
+  run twice; the answers that change between those two runs are the noise to compare the candidate's changes with.

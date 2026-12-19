@@ -1,0 +1,26 @@
+# Embeddings (docs/methodology.md D-016): prefill only, nothing generated. One 512-token chunk per request, a common
+# chunk size when a RAG pipeline indexes documents. Throughput and energy are per input token.
+name: t4-qwen3-embedding-0.6b-fp16-vllm
+milestone: M6
+runtime: vllm
+model: Qwen/Qwen3-Embedding-0.6B
+precision: fp16  # the checkpoint is BF16, which T4 lacks; a reply with NaN or inf counts as a failure
+workload: embeddings
+tp: 1
+dp: 1
+max_model_len: 1024
+prefix_caching: false
+extra_server_args: ["--runner", "pooling", "--convert", "embed"]  # serve the Qwen3 decoder as an embedding model
+interconnect: PCIe
+pod_hourly_usd: 0.0
+
+concurrency: [1, 16, 64, 256]
+dataset:
+  kind: long_context  # synthetic text of exactly input_len tokens, each with a unique first line
+  input_len: 512
+  output_len: 0
+min_requests: 256  # c1 alone then lasts several seconds, long enough for a power reading
+requests_per_slot: 4
+warmup_requests: 16
+repeats: 3
+max_cv: 0.05

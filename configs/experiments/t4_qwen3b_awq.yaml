@@ -6,6 +6,7 @@ milestone: M2
 runtime: vllm
 model: Qwen/Qwen2.5-3B-Instruct-AWQ
 precision: awq-int4  # the runtime reads the checkpoint's quantization config and picks the kernel (docs/methodology.md D-010)
+accuracy_reference: t4-qwen2.5-3b-fp16-vllm  # must keep 99% of its GSM8K score (docs/methodology.md D-017)
 tp: 1
 dp: 1
 max_model_len: 4096

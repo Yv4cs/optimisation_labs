@@ -1,7 +1,7 @@
 PYTHON ?= python
 EXP ?= configs/experiments/t4_qwen3b_fp16.yaml
 
-.PHONY: help setup setup-dev freeze env test smoke bench profiles figures
+.PHONY: help setup setup-dev freeze env test smoke bench accuracy gate profiles figures
 
 help:  ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -28,6 +28,12 @@ smoke:  ## first level only, 1 repeat, 8 requests; logs to results/smoke/
 
 bench:  ## full sweep for EXP; appends to results/runs.jsonl
 	$(PYTHON) -m infer_lab.runner --exp $(EXP)
+
+accuracy:  ## GSM8K on EXP's server via lm-eval -> results/accuracy.jsonl (LIMIT=16: quick check -> results/smoke/)
+	$(PYTHON) -m infer_lab.accuracy --exp $(EXP) $(if $(LIMIT),--limit $(LIMIT))
+
+gate:  ## each experiment's GSM8K score against its reference (99% rule, McNemar test)
+	$(PYTHON) -m infer_lab.accuracy --report
 
 profiles:  ## power profile of every run in results/raw -> results/profiles.jsonl (no GPU needed)
 	$(PYTHON) -m infer_lab.profile

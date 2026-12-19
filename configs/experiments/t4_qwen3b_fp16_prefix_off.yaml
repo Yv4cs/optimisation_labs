@@ -7,6 +7,7 @@ milestone: M2
 runtime: vllm
 model: Qwen/Qwen2.5-3B-Instruct
 precision: fp16
+workload: agentic  # a long shared system prompt in front of every request
 tp: 1
 dp: 1
 max_model_len: 4096
