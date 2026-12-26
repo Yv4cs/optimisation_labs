@@ -1,7 +1,8 @@
 PYTHON ?= python
 EXP ?= configs/experiments/t4_qwen3b_fp16.yaml
+RPS ?= 100
 
-.PHONY: help setup setup-dev freeze env test smoke bench accuracy gate profiles figures
+.PHONY: help setup setup-dev freeze env test smoke bench accuracy gate profiles figures plan
 
 help:  ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'
@@ -37,6 +38,9 @@ gate:  ## each experiment's GSM8K score against its reference (99% rule, McNemar
 
 profiles:  ## power profile of every run in results/raw -> results/profiles.jsonl (no GPU needed)
 	$(PYTHON) -m infer_lab.profile
+
+plan:  ## GPUs, kW, tokens/kWh and USD per 1M tokens for RPS requests/s (more options: ARGS="--gpu H100 ...")
+	$(PYTHON) -m infer_lab.plan --rps $(RPS) $(ARGS)
 
 figures:  ## charts for docs/findings.md from results/ -> docs/img/ (run after profiles)
 	$(PYTHON) -m infer_lab.figures

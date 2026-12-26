@@ -49,6 +49,21 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 
 Details and the reasons behind each choice are in [docs/methodology.md](docs/methodology.md).
 
+## Capacity planning
+
+`make plan` turns the measured runs into a plan: how many GPUs a demand needs within a latency target, and what that
+fleet draws and costs. For 100 requests per second of chat traffic (about 240 tokens in, 256 out), with TTFT ≤ 2 s
+and TPOT ≤ 100 ms for 99% of requests:
+
+| Setup (vLLM on H100) | GPUs | Load | Power (p95) | Tokens per kWh | Cost per 1M output tokens |
+|---|---:|---:|---:|---:|---:|
+| Qwen3-8B FP8 | 2 | 78% | 1.37 kW | 91.1M | USD 0.095 |
+| Qwen3-8B BF16 | 3 | 69% | 2.09 kW | 66.1M | USD 0.143 |
+
+These rest on closed-loop runs, so random arrivals will need headroom (`--max-load`). Tokens per kWh is at the
+measured load level, and cost includes the idle share of the fleet. The command prints the run ids behind every row;
+the rules are in [methodology D-018](docs/methodology.md).
+
 ## Environment
 
 | | H100 runs | T4 runs |
@@ -71,20 +86,22 @@ make bench EXP=configs/experiments/t4_qwen3b_fp16.yaml    # full sweep → resul
 make accuracy EXP=configs/experiments/t4_qwen3b_awq.yaml  # GSM8K through the same server → results/accuracy.jsonl
 make gate                                                 # each experiment against its accuracy reference
 make profiles                                             # power profile of every run, no GPU needed
+make plan RPS=100 ARGS="--gpu H100 --model Qwen3-8B"      # GPUs, power, energy and cost for a demand, no GPU needed
 ```
 
 On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
 
 ## Repository layout
 
-- `src/infer_lab/`: server launcher, load generator, metrics, NVML power sampler, power profiles, run schema
+- `src/infer_lab/`: server launcher, load generator, metrics, NVML power sampler, power profiles, capacity
+  planner, run schema
 - `configs/experiments/`: one YAML file per experiment
 - `results/runs.jsonl`: one record per measured run; `results/raw/` holds per-request and power CSVs;
   `results/profiles.jsonl` holds one power profile per run
 - `docs/findings.md`: what the measurements showed, with evidence
 - `docs/recipes.md`: which configuration to run for which goal, with commands and expected numbers
 - `docs/methodology.md`: how and why things are measured the way they are
-- `tests/`: unit tests for the load generator, metrics and power integration
+- `tests/`: unit tests for the load generator, metrics, power integration and capacity planner
 
 ## Limitations
 

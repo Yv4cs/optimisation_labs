@@ -179,3 +179,27 @@ benchmark and runs [lm-evaluation-harness](https://github.com/EleutherAI/lm-eval
 - **Run-to-run noise.** Greedy decoding is not bit-exact across batches: which requests share a batch changes the
   arithmetic slightly and can flip an answer. lm-eval keeps 64 requests in flight in every run, and the reference is
   run twice; the answers that change between those two runs are the noise to compare the candidate's changes with.
+
+## D-018 Capacity plan
+`make plan RPS=…` (`src/infer_lab/plan.py`) answers how many GPUs a demand needs, and what they draw and cost, using
+only recorded runs. Nothing is interpolated between load levels or carried over to another model, GPU or request
+length, and every row cites its run ids.
+- **Load level.** For each setup (GPU, engine, model, precision, layout, features) it takes the highest tested level
+  at which the repeats' mean SLO attainment reaches the target, 99% by default. Attainment is recomputed from each
+  run's `requests.csv`, so any TTFT and TPOT limits can be asked of runs that recorded no SLO. Discarded repeats
+  (D-004) are not used. Batch and embeddings have no SLO, so their highest throughput counts.
+- **Enough requests.** A level counts only if its repeats sent at least 3 ÷ (1 − target) requests in total: 300 for
+  99%, 30 for 90%. By the rule of three, that many requests without a miss put the true miss rate below 1% (or 10%)
+  with 95% confidence. Without this rule, 64 requests on a T4 that happened to include no long prompt read as 100%
+  attainment, at a level whose siblings with more prompts miss 99%.
+- **Closed or open loop.** Once a setup has Poisson runs (D-015), only those are used, and capacity is the offered
+  rate. Until then capacity is the closed-loop request rate. That is optimistic for real traffic, because random
+  arrivals bunch up and queue. The output says which one was used, and `--max-load 0.7` plans each GPU at 70% of it.
+- **GPUs.** Demand ÷ (capacity × max load), rounded up to whole units; a TP=2 or DP=2 unit is two GPUs.
+- **Power.** GPUs × the p95 of 1-s power (D-014) at that level, a level to provision for. GPU boards only.
+- **Energy.** Tokens per kWh = 3.6 × 10⁶ ÷ J per token, at the measured level. A fleet running below that level is
+  less efficient, because batches are smaller (F1); the load column shows how far below it is.
+- **Cost.** Price per GPU-hour × GPUs ÷ tokens demanded, so rounding up and headroom are paid for. The H100 price is
+  the USD 4.39 of the recorded pod, not the 3.99 behind `cost_usd` ([findings F9](findings.md#f9)); GPUs without a
+  price show none unless `--usd-per-hour` gives one.
+- **Accuracy.** The result of the accuracy gate (D-017) for the setup, or "not measured".
