@@ -35,12 +35,13 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 | [A busy H100 is a flat load just under its 700 W limit](docs/findings.md#f10): going from 256 to 64 requests saves 6% of power and costs 48% of throughput | H100, T4 |
 | [Under random arrivals, a T4 serves half its peak rate on time](docs/findings.md#f11): past 1.5 requests/s, throughput keeps rising while requests served within the latency target collapse | T4 |
 | [An offline job of long documents is mostly reading](docs/findings.md#f13): 85% of its time goes to steps that process prompts, so output tok/s says little about it | T4 |
+| [Embeddings gain only 12% from concurrency](docs/findings.md#f14): one 504-token chunk already keeps the GPU 89% busy, and more requests mostly queue | T4 |
 
 ## What is measured
 
 - **Workload:** ShareGPT prompts, exactly 256 output tokens per request (`temperature=0`, `ignore_eos`), sent at a
   fixed number of concurrent requests (1 to 256), or at random times at a fixed average rate. Warm-up requests are
-  excluded. A batch job of 256 long documents is measured separately.
+  excluded. A batch job of 256 long documents and an embedding model are measured separately.
 - **Accuracy:** GSM8K (1,319 questions) through the same server, with each quantised model held to 99% of its
   reference. Measured on the T4 so far.
 - **Goodput:** with random arrivals, the requests per second that meet a latency target (first token within 2 s, at
@@ -80,7 +81,7 @@ the rules are in [methodology D-018](docs/methodology.md).
 | GPU | 1× H100 SXM 80 GB (RunPod) | 1× or 2× Tesla T4 16 GB, PCIe (Kaggle) |
 | Driver / CUDA | 595.112.07 / 13.0 | 580.178.04 / 13.0 |
 | Engines | vLLM 0.33.0, SGLang 0.5.23, TensorRT-LLM 1.2.1 | vLLM 0.33.0 |
-| Models | `Qwen/Qwen3-8B` (BF16), `nvidia/Qwen3-8B-FP8`, `Qwen/Qwen2.5-3B-Instruct` (FP16) | `Qwen/Qwen2.5-3B-Instruct` (FP16 and AWQ-INT4) |
+| Models | `Qwen/Qwen3-8B` (BF16), `nvidia/Qwen3-8B-FP8`, `Qwen/Qwen2.5-3B-Instruct` (FP16) | `Qwen/Qwen2.5-3B-Instruct` (FP16 and AWQ-INT4), `Qwen/Qwen3-Embedding-0.6B` (FP16) |
 
 Model revisions and exact commands are in [docs/recipes.md](docs/recipes.md).
 

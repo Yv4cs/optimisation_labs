@@ -147,7 +147,7 @@ ShareGPT.
 - **Batch.** An offline job: the level is the job size and every request is sent at once, so the server batches them
   as it likes. There is no latency target and no SLO is recorded; what counts is tokens per second and energy per
   token over the whole job, including the tail where the last requests finish. The T4 job is 256 synthetic documents
-  of 1,024 tokens, each answered in 128 tokens, so most of the work is prefill, while the chat baseline (about 250
+  of about 1,000 tokens, each answered in 128 tokens, so most of the work is prefill, while the chat baseline (about 250
   tokens in, 256 out) is mostly decode. Requests go through the same HTTP server as every other workload rather than
   vLLM's offline `LLM.generate`, so the measurement path is the same.
 - **Embeddings.** `Qwen/Qwen3-Embedding-0.6B` through `/v1/embeddings`, served by vLLM as a pooling model
@@ -156,6 +156,11 @@ ShareGPT.
   input token (`joules_per_input_token`), and the CV gate (D-004) compares input tokens per second. The token count is
   the server's (`usage.prompt_tokens`), which includes the end-of-text token it appends. The checkpoint is BF16, which
   a T4 runs in FP16, so a reply containing NaN or infinity counts as a failed request.
+- **Prompt length.** Until 2026-12-27 the synthetic prompts came out about 2% short, because tokens merged where copies
+  of the filler text were joined. The batch documents were 1,006 tokens, not 1,024, and the embedding chunks 504, not
+  512. The embedding records are right, since they use the server's count. The batch records keep the 1,024 they were
+  written with, so their `input_len` and `input_tokens_per_s` are 1.8% too high; output tokens, latency and energy are
+  not affected. New runs send the exact length.
 - **Recorded for every run from now on:** `workload`, latency from sending a request to the end of its reply
   (`e2e_p50_ms`, `e2e_p99_ms`) and `input_tokens_per_s`.
 

@@ -127,8 +127,10 @@ A p99 TTFT SLO has to be set together with a maximum prompt length.
 - **Energy: one card loaded to c=256.** The T4 draws about 65 W at every load ([F1](findings.md#f1)), so J/token only falls as concurrency per card rises.
   Two cards at c=128 each (DP=2) cost more energy per token than one card at c=256. More GPUs buy throughput, not efficiency.
 - INT4 adds almost nothing here (+2%) and loses about 4 points on GSM8K ([F12](findings.md#f12)). Pick FP16.
-- **Long documents, short answers.** The table is for chat prompts. A job of 256 documents, 1,024 tokens in and 128 out, on 1× T4 FP16 runs at 175 output tok/s:
+- **Long documents, short answers.** The table is for chat prompts. A job of 256 documents, 1,006 tokens in and 128 out, on 1× T4 FP16 runs at 175 output tok/s:
   about 4,900 documents an hour at 46.5 J each ([F13](findings.md#f13)). Config: `configs/experiments/t4_qwen3b_fp16_batch.yaml`
+- **Embeddings for a search index.** `Qwen/Qwen3-Embedding-0.6B` @ `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3` on 1× T4: 14 chunks of 504 tokens per second,
+  about 50,000 an hour. Keep about 16 requests in flight; more only adds waiting ([F14](findings.md#f14)). Config: `configs/experiments/t4_qwen3-embedding-0.6b_fp16.yaml`
 
 ## R5: Many users sharing a long system prompt, so keep prefix caching on
 
@@ -240,6 +242,7 @@ Until that is measured, treat TRT-LLM's c=256 numbers as "defaults, untuned", no
 
 - Accuracy of AWQ-INT4 on tasks other than GSM8K.
 - c=32 on two GPUs (R3 open point).
+- Embeddings with a larger `--max-num-batched-tokens`, and their retrieval quality (F14).
 - Long *unique* prompts with AWQ or TP=2 (R6).
 - Server-side `--max-num-seqs` as admission control.
 - Accuracy of FP8 against BF16 on H100.

@@ -20,6 +20,7 @@ which configuration to run for which goal is in [recipes.md](recipes.md).
 | [F11](#f11) | Under random arrivals a T4 serves half its peak rate on time; past that, goodput collapses while tok/s rises | T4 |
 | [F12](#f12) | AWQ-INT4 fails the accuracy gate: 80.2% on GSM8K against 84.1% for FP16 | T4 |
 | [F13](#f13) | An offline job of long documents spends 85% of its time on steps that read prompts | T4 |
+| [F14](#f14) | Embeddings gain 12% from concurrency, against 42× for chat: the server reads four chunks at a time | T4 |
 
 ---
 
@@ -424,16 +425,16 @@ Other tasks may lose more or less. FP8 on the H100 has not been tested. The reco
 <a id="f13"></a>
 ## F13. An offline job of long documents spends most of its time reading
 
-The batch template (methodology D-016): 256 synthetic documents of 1,024 tokens sent at once, 128 tokens out for each,
+The batch template (methodology D-016): 256 synthetic documents of 1,006 tokens sent at once, 128 tokens out for each,
 as in summarising. T4, Qwen2.5-3B FP16, vLLM, 3 repeats, no failed request. The chat runs at 256 requests in flight
 (F1) use the same model and server settings.
 
 | | Batch job | Chat, c=256 |
 |---|---:|---:|
-| Tokens in / out per request | 1,024 / 128 | 221 / 256 |
+| Tokens in / out per request | 1,006 / 128 | 221 / 256 |
 | Requests/s | 1.37 | 3.09 |
 | Output tok/s | 175 | 792 |
-| Input + output tok/s | 1,577 | 1,475 |
+| Input + output tok/s | 1,553 | 1,475 |
 | Power | 63.6 W | 64.6 W |
 | J per output token | 0.363 | 0.082 |
 | J per request | 46.5 | 20.9 |
@@ -444,10 +445,11 @@ are read, not written. Compare offline jobs by documents: 256 take 187 s, about 
 GPU energy.
 
 **Where the time goes.** 136 of the job's 296 steps lasted over 0.6 s (median 1.18 s), and they took 158 of the
-187 s. Those are the steps that also read new prompts. The other steps only write, at a median of 0.15 s. So a faster prefill
-would shorten this job, and faster decoding would do little.
+187 s. Those are the steps that also read new prompts, about two documents each, because vLLM reads at most 2,048 tokens
+per step by default on a T4. The other steps only write, at a median of 0.15 s. So a faster prefill would shorten this
+job, and faster decoding would do little.
 
-**The KV-cache fills here too.** At 1,152 tokens per request the 194,160-token pool holds about 168 full requests (F6).
+**The KV-cache fills here too.** At 1,134 tokens per request the 194,160-token pool holds about 171 full requests (F6).
 The log shows up to 182 running, at 99.6% usage, and about 75 waiting until the first ones finish. The last document
 got its first token after 169 s, which matters only if someone is waiting for it.
 
@@ -455,4 +457,41 @@ got its first token after 169 s, which matters only if someone is waiting for it
 so the server does the same work each time.
 
 **Limits.** One job size and one document length, on one T4. The documents are synthetic, and prefix caching was off.
-The run ids are the `t4-qwen2.5-3b-fp16-vllm-batch` lines of `results/runs.jsonl`.
+The run ids are the `t4-qwen2.5-3b-fp16-vllm-batch` lines of `results/runs.jsonl`. Those lines give 1,024 input tokens
+and 1.8% too many input tokens per second: the documents were 1,006 tokens long (methodology D-016).
+
+---
+
+<a id="f14"></a>
+## F14. Embeddings gain little from concurrency
+
+An embedding model reads a text and returns one vector; nothing is generated. `Qwen/Qwen3-Embedding-0.6B` in FP16 on a
+T4, vLLM, one chunk of 504 tokens per request (methodology D-016), 3 repeats per level. All 5,376 requests returned a
+finite vector.
+
+| Requests in flight | Chunks/s | Input tok/s | Latency p50 | Latency p99 | Power | J per chunk |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 12.4 | 6,271 | 0.08 s | 0.08 s | 65.9 W | 5.29 |
+| 16 | 14.0 | 7,040 | 1.16 s | 1.24 s | 66.9 W | 4.79 |
+| 64 | 13.8 | 6,953 | 4.62 s | 4.78 s | 66.8 W | 4.83 |
+| 256 | 14.0 | 7,051 | 18.1 s | 18.5 s | 67.0 W | 4.79 |
+
+**Concurrency buys 12%.** For chat on the same card, 256 requests in flight gave about 42× the throughput of one (F1).
+Here one request already keeps the GPU 89% busy at its power limit. Generating a token reads every weight for one
+token of work, so sharing that read among many requests pays; reading a chunk already shares it among 504 tokens.
+
+**The server reads four chunks at a time.** From 16 in flight, replies come back in groups of four, 0.29 s apart. By
+default vLLM 0.33.0 schedules at most 2,048 tokens per step on a GPU of this size, and a fifth chunk does not fit. One
+chunk alone takes 0.08 s, so a group of four saves about 10% per chunk. A larger `--max-num-batched-tokens` was not
+tested; with the GPU already at its power limit, a large gain is unlikely.
+
+**More requests in flight only wait longer.** Past the first group they sit in the server's queue, so latency grows in
+step with their number while throughput stays flat. For indexing, 16 in flight is enough. For search queries, where
+someone is waiting, keep the number in flight low.
+
+**In practice.** One T4 embeds about 50,000 chunks of this size an hour. A million chunks take about 20 hours and
+1.3 kWh of GPU energy.
+
+**Limits.** One model, one chunk length and one T4. No level between 1 and 16 was tested. Retrieval quality was not
+checked, including any effect of running this BF16 checkpoint in FP16. The run ids are the
+`t4-qwen3-embedding-0.6b-fp16-vllm` lines of `results/runs.jsonl`.
