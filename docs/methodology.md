@@ -162,11 +162,16 @@ ShareGPT.
 ## D-017 Accuracy gate
 A cheaper precision is only useful if the answers stay right. `make accuracy EXP=…` serves the experiment as for a
 benchmark and runs [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) 0.4.13 against it.
-- **Task.** GSM8K, 1,319 grade-school maths questions, as lm-eval defines it: 5 worked examples in each prompt, greedy
-  decoding, and exact match on the number after `####` (`strict-match`). Prompts are raw text with no chat template,
-  as in D-003. lm-eval's looser score, which takes any number in the reply, is kept for comparison. Each run appends a
+- **Task.** GSM8K, 1,319 grade-school maths questions, as lm-eval defines it: 5 worked examples in each prompt and greedy
+  decoding. Prompts are raw text with no chat template, as in D-003. A reply is right if its last number is the answer
+  (lm-eval's `flexible-extract`), and it may run to 1,024 tokens instead of lm-eval's default 256. Each run appends a
   line to `results/accuracy.jsonl` with the result of every question; lm-eval's own log is kept, compressed, in
   `results/raw/`.
+- **Why not lm-eval's defaults.** A first check of 16 questions on FP16 scored 6% with `strict-match`, which accepts
+  only a number after `####`, and 50% with `flexible-extract`. Only 1 of the 16 replies used `####`, despite the
+  examples; others gave the answer as `\boxed{18}`, and at 256 tokens some solutions stopped before the answer. Both
+  settings were changed before any full run and before AWQ was tested. The strict score is still recorded
+  (`strict_accuracy_pct`).
 - **Gate.** An experiment names the experiment it is held to (`accuracy_reference`; AWQ-INT4 is held to FP16). It
   passes if its accuracy is at least 99% of the reference's, the target
   [MLPerf Inference](https://github.com/mlcommons/inference_policies/blob/master/inference_rules.adoc) sets against

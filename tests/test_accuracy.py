@@ -49,6 +49,7 @@ def _record(experiment, correct, minutes, reference=None, prompts_sha="p", limit
         task="gsm8k",
         num_fewshot=5,
         limit=limit,
+        max_gen_toks=1024,
         accuracy_pct=100 * correct.count("1") / len(correct),
         correct=correct,
         prompts_sha=prompts_sha,
@@ -66,18 +67,19 @@ def test_lm_eval_sends_raw_gsm8k_prompts_to_the_server(tmp_path):
     assert args["base_url"] == "http://127.0.0.1:8000/v1/completions" and args["model"] == AWQ.model
     assert args["tokenized_requests"] is False  # text, tokenized by the server, as in the benchmarks
     assert cmd[cmd.index("--tasks") + 1] == "gsm8k" and cmd[cmd.index("--num_fewshot") + 1] == "5"
+    assert args["max_gen_toks"] == 1024  # the default, 256, cuts solutions off before their answer
     assert "--log_samples" in cmd and "--apply_chat_template" not in cmd
     assert cmd[cmd.index("--limit") + 1] == "16"
     assert "--limit" not in lm_eval_command(AWQ, "http://127.0.0.1:8000", tmp_path)
 
 
 def test_samples_become_one_record(tmp_path):
-    _write_samples(tmp_path / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "101", "111")
+    _write_samples(tmp_path / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "001", "101")
     record = make_record(AWQ, ENV, read_samples(tmp_path), limit=None)
 
     assert record.correct == "101"  # in doc_id order
     assert record.accuracy_pct == pytest.approx(200 / 3)
-    assert record.flexible_accuracy_pct == pytest.approx(100.0)
+    assert record.strict_accuracy_pct == pytest.approx(100 / 3)
     assert (record.experiment, record.reference) == (AWQ.name, "t4-qwen2.5-3b-fp16-vllm")
     assert record.harness_version == "0.4.13"
     same_prompts = make_record(AWQ, ENV, read_samples(tmp_path), limit=None)
@@ -87,7 +89,7 @@ def test_samples_become_one_record(tmp_path):
 def test_a_missing_question_is_an_error(tmp_path):
     _write_samples(tmp_path / "m/samples_gsm8k_x.jsonl", "11", "11")
     samples = read_samples(tmp_path)
-    samples["strict-match"] = samples["strict-match"][1:]
+    samples["flexible-extract"] = samples["flexible-extract"][1:]
     with pytest.raises(RuntimeError):
         make_record(AWQ, ENV, samples, limit=None)
 
@@ -145,7 +147,7 @@ def test_run_accuracy_serves_one_replica_and_keeps_a_compressed_log(tmp_path, mo
 
     def fake_lm_eval(cmd, check):
         out = Path(cmd[cmd.index("--output_path") + 1])
-        _write_samples(out / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "1101", "1111")
+        _write_samples(out / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "0100", "1101")
 
     monkeypatch.setattr(accuracy, "ServerGroup", FakeServers)
     monkeypatch.setattr(accuracy.subprocess, "run", fake_lm_eval)

@@ -28,9 +28,11 @@ from .config import Experiment, load_experiment
 from .schema import Runtime, append_run
 from .server import ServerGroup
 
-TASK = "gsm8k"  # 1,319 grade-school maths questions, scored by exact match on the final number
+TASK = "gsm8k"  # 1,319 grade-school maths questions, scored by exact match on the answer's number
 NUM_FEWSHOT = 5  # the task's default
-FILTER = "strict-match"  # the number must follow "#### ", the answer format of the few-shot examples
+FILTER = "flexible-extract"  # the last number in the reply; Qwen2.5 often answers in \boxed{} instead of "#### "
+STRICT = "strict-match"  # only a number after "#### ", the format of the examples; kept for comparison
+MAX_GEN_TOKS = 1024  # lm-eval's default of 256 cuts longer solutions off before their answer
 CONCURRENT = 64  # requests lm-eval keeps in flight, the same in every run: batching can flip a greedy answer
 GATE_RATIO = 0.99  # keep at least 99% of the reference's accuracy, as MLPerf Inference requires
 
@@ -55,8 +57,9 @@ class AccuracyRecord(BaseModel):
     task: str
     num_fewshot: int
     limit: int | None = None  # the first N questions only (a plumbing check); None for the whole test split
-    accuracy_pct: float  # exact match after the strict-match filter
-    flexible_accuracy_pct: float | None = None  # lm-eval's flexible-extract filter, which takes any number it finds
+    max_gen_toks: int
+    accuracy_pct: float  # exact match on the last number in the reply (FILTER)
+    strict_accuracy_pct: float | None = None  # only numbers given in the "#### " format count
     correct: str  # "1" or "0" per question in doc_id order, for paired comparisons at report time
     prompts_sha: str  # digest of every prompt in order; only runs that sent the same prompts are compared
     notes: str = ""
@@ -90,6 +93,7 @@ def lm_eval_command(exp: Experiment, base_url: str, out_dir: Path, limit: int | 
         "max_retries": 3,
         "tokenizer_backend": "huggingface",
         "tokenized_requests": False,
+        "max_gen_toks": MAX_GEN_TOKS,
         "timeout": 600,
     }
     cmd = [
@@ -124,11 +128,11 @@ def read_samples(out_dir: Path) -> dict[str, list[dict]]:
 
 
 def make_record(exp: Experiment, env: dict, samples: dict[str, list[dict]], limit: int | None) -> AccuracyRecord:
-    strict = samples[FILTER]
-    if not strict or [s["doc_id"] for s in strict] != list(range(len(strict))):
+    scored = samples[FILTER]
+    if not scored or [s["doc_id"] for s in scored] != list(range(len(scored))):
         raise RuntimeError("lm-eval samples must cover questions 0..n-1 exactly once")
-    correct = "".join("1" if s["exact_match"] else "0" for s in strict)
-    flexible = samples.get("flexible-extract")
+    correct = "".join("1" if s["exact_match"] else "0" for s in scored)
+    strict = samples.get(STRICT)
     return AccuracyRecord(
         run_id=f"{exp.name}-{TASK}-{uuid.uuid4().hex[:6]}",
         timestamp=datetime.now(timezone.utc),
@@ -145,10 +149,11 @@ def make_record(exp: Experiment, env: dict, samples: dict[str, list[dict]], limi
         task=TASK,
         num_fewshot=NUM_FEWSHOT,
         limit=limit,
+        max_gen_toks=MAX_GEN_TOKS,
         accuracy_pct=100 * correct.count("1") / len(correct),
-        flexible_accuracy_pct=100 * sum(s["exact_match"] for s in flexible) / len(flexible) if flexible else None,
+        strict_accuracy_pct=100 * sum(s["exact_match"] for s in strict) / len(strict) if strict else None,
         correct=correct,
-        prompts_sha=hashlib.sha256("".join(s["prompt_hash"] for s in strict).encode()).hexdigest()[:16],
+        prompts_sha=hashlib.sha256("".join(s["prompt_hash"] for s in scored).encode()).hexdigest()[:16],
     )
 
 
