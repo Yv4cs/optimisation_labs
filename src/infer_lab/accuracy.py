@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -30,8 +31,8 @@ from .server import ServerGroup
 
 TASK = "gsm8k"  # 1,319 grade-school maths questions, scored by exact match on the answer's number
 NUM_FEWSHOT = 5  # the task's default
-FILTER = "flexible-extract"  # the last number in the reply; Qwen2.5 often answers in \boxed{} instead of "#### "
-STRICT = "strict-match"  # only a number after "#### ", the format of the examples; kept for comparison
+FLEXIBLE = "flexible-extract"  # lm-eval's own scores, kept for comparison: the last number in the reply,
+STRICT = "strict-match"  # or only a number after "#### ", the format of the examples
 MAX_GEN_TOKS = 1024  # lm-eval's default of 256 cuts longer solutions off before their answer
 CONCURRENT = 64  # requests lm-eval keeps in flight, the same in every run: batching can flip a greedy answer
 GATE_RATIO = 0.99  # keep at least 99% of the reference's accuracy, as MLPerf Inference requires
@@ -58,8 +59,9 @@ class AccuracyRecord(BaseModel):
     num_fewshot: int
     limit: int | None = None  # the first N questions only (a plumbing check); None for the whole test split
     max_gen_toks: int
-    accuracy_pct: float  # exact match on the last number in the reply (FILTER)
-    strict_accuracy_pct: float | None = None  # only numbers given in the "#### " format count
+    accuracy_pct: float  # the number the reply gives as its answer (final_number)
+    flexible_accuracy_pct: float | None = None  # lm-eval's flexible-extract
+    strict_accuracy_pct: float | None = None  # lm-eval's strict-match
     correct: str  # "1" or "0" per question in doc_id order, for paired comparisons at report time
     prompts_sha: str  # digest of every prompt in order; only runs that sent the same prompts are compared
     notes: str = ""
@@ -127,12 +129,34 @@ def read_samples(out_dir: Path) -> dict[str, list[dict]]:
     return dict(by_filter)
 
 
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def final_number(reply: str) -> float | None:
+    """The number a reply gives as its answer: after the last "####", else in the last \\boxed{}, else the last one.
+
+    Qwen2.5 often answers in \\boxed{} despite the examples, and may still name another number after it ("needs to
+    pay \\boxed{64} dollars for the 16 glasses"), which lm-eval's flexible-extract would take as the answer.
+    """
+    text = re.sub(r"\{,\}|\\[,!]|[,$]", "", reply)  # 195{,}000, 195\,000, 195,000 and \$195 are plain numbers
+    for marker in ("####", r"\boxed{"):
+        if marker in text:
+            answer = text.rsplit(marker, 1)[1].split("\n", 1)[0]
+            if marker != "####":
+                answer = answer.split("}", 1)[0].rsplit("=", 1)[-1]  # \boxed{9 \times 2 = 18}
+            if found := _NUMBER.search(answer):
+                return float(found.group())
+    numbers = _NUMBER.findall(text)
+    return float(numbers[-1]) if numbers else None
+
+
 def make_record(exp: Experiment, env: dict, samples: dict[str, list[dict]], limit: int | None) -> AccuracyRecord:
-    scored = samples[FILTER]
+    scored = samples[FLEXIBLE]  # every filter's lines carry the full reply
     if not scored or [s["doc_id"] for s in scored] != list(range(len(scored))):
         raise RuntimeError("lm-eval samples must cover questions 0..n-1 exactly once")
-    correct = "".join("1" if s["exact_match"] else "0" for s in scored)
-    strict = samples.get(STRICT)
+    correct = "".join(
+        "1" if final_number(s["resps"][0][0]) == final_number(s["target"]) else "0" for s in scored
+    )
     return AccuracyRecord(
         run_id=f"{exp.name}-{TASK}-{uuid.uuid4().hex[:6]}",
         timestamp=datetime.now(timezone.utc),
@@ -151,10 +175,15 @@ def make_record(exp: Experiment, env: dict, samples: dict[str, list[dict]], limi
         limit=limit,
         max_gen_toks=MAX_GEN_TOKS,
         accuracy_pct=100 * correct.count("1") / len(correct),
-        strict_accuracy_pct=100 * sum(s["exact_match"] for s in strict) / len(strict) if strict else None,
+        flexible_accuracy_pct=_lm_eval_pct(scored),
+        strict_accuracy_pct=_lm_eval_pct(samples.get(STRICT)),
         correct=correct,
         prompts_sha=hashlib.sha256("".join(s["prompt_hash"] for s in scored).encode()).hexdigest()[:16],
     )
+
+
+def _lm_eval_pct(samples: list[dict] | None) -> float | None:
+    return 100 * sum(s["exact_match"] for s in samples) / len(samples) if samples else None
 
 
 def run_accuracy(exp: Experiment, results_dir: Path, limit: int | None = None) -> AccuracyRecord:
@@ -224,7 +253,7 @@ def gates(records: list[AccuracyRecord]) -> list[Gate]:
 
 def print_report(records: list[AccuracyRecord]) -> None:
     full = sorted((r for r in records if r.limit is None), key=lambda r: r.timestamp)
-    print(f"{TASK}, {NUM_FEWSHOT}-shot, {FILTER} (docs/methodology.md D-017)")
+    print(f"{TASK}, {NUM_FEWSHOT}-shot (docs/methodology.md D-017)")
     for r in full:
         print(f"  {r.experiment:40} {r.accuracy_pct:6.2f}%  {len(r.correct)} questions  {r.run_id}")
     held = gates(records)

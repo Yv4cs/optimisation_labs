@@ -25,6 +25,7 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 |---|---|
 | [Batching is the biggest lever](docs/findings.md#f1): with FP8, 74× throughput and 47× less energy per token from 1 to 256 requests, while power rose only 1.6× | H100, T4 |
 | [FP8 adds 33–53% on H100](docs/findings.md#f2) at every load; AWQ-INT4 on T4 helps a single user (~3.5×) but not a full GPU (+2%) | H100, T4 |
+| [AWQ-INT4 fails the accuracy gate](docs/findings.md#f12): 80.2% on GSM8K against 84.1% for FP16, where 99% of FP16 is required | T4 |
 | [vLLM and SGLang are within about 0.5%](docs/findings.md#f3) at 256 requests; precision and batch size matter far more than the engine | H100 |
 | [TensorRT-LLM 1.2.1 halves at 256 requests](docs/findings.md#f4) with default settings: CUDA graphs are captured only up to batch 128, and the GPU is busy 43% of the time | H100 |
 | [Prefix caching doubles throughput](docs/findings.md#f5) with a shared 1,024-token prompt: TTFT p50 152 s → 9.4 s, energy per token halved | T4 |
@@ -33,12 +34,15 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 | [The H100 is 12–29× faster than a T4 but only 3× more energy-efficient](docs/findings.md#f8); both run at their power cap under full load | T4, H100 |
 | [A busy H100 is a flat load just under its 700 W limit](docs/findings.md#f10): going from 256 to 64 requests saves 6% of power and costs 48% of throughput | H100, T4 |
 | [Under random arrivals, a T4 serves half its peak rate on time](docs/findings.md#f11): past 1.5 requests/s, throughput keeps rising while requests served within the latency target collapse | T4 |
+| [An offline job of long documents is mostly reading](docs/findings.md#f13): 85% of its time goes to steps that process prompts, so output tok/s says little about it | T4 |
 
 ## What is measured
 
 - **Workload:** ShareGPT prompts, exactly 256 output tokens per request (`temperature=0`, `ignore_eos`), sent at a
   fixed number of concurrent requests (1 to 256), or at random times at a fixed average rate. Warm-up requests are
-  excluded.
+  excluded. A batch job of 256 long documents is measured separately.
+- **Accuracy:** GSM8K (1,319 questions) through the same server, with each quantised model held to 99% of its
+  reference. Measured on the T4 so far.
 - **Goodput:** with random arrivals, the requests per second that meet a latency target (first token within 2 s, at
   most 100 ms per token after it).
 - **Throughput:** output tokens per second over the whole run.
@@ -102,7 +106,7 @@ On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
   planner, run schema
 - `configs/experiments/`: one YAML file per experiment
 - `results/runs.jsonl`: one record per measured run; `results/raw/` holds per-request and power CSVs;
-  `results/profiles.jsonl` holds one power profile per run
+  `results/profiles.jsonl` holds one power profile per run and `results/accuracy.jsonl` one record per GSM8K run
 - `docs/findings.md`: what the measurements showed, with evidence
 - `docs/recipes.md`: which configuration to run for which goal, with commands and expected numbers
 - `docs/methodology.md`: how and why things are measured the way they are
@@ -111,7 +115,7 @@ On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
 ## Limitations
 
 - One H100 in one session; multi-GPU results are on T4s over PCIe only.
-- Output quality was not measured for FP8 or INT4. Check accuracy before relying on either.
+- Accuracy was measured on one task (GSM8K) and only for the T4 models. FP8 on the H100 has not been checked.
 - The TensorRT-LLM CUDA-graph fix is prepared but not yet measured.
 - Energy covers the GPU board only, not the host, power supply losses or cooling.
 - Random arrivals, as in production, are measured on one T4 only. Every H100 number is closed-loop, with a fixed

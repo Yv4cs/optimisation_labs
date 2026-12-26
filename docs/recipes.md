@@ -31,8 +31,8 @@ To reproduce any row, run `make setup && make bench EXP=<config>`.
 
 | Your goal | Hardware | Recipe |
 |---|---|---|
-| One user, lowest latency per token | 1× T4 | **R1** INT4 |
-| One user, lowest latency, no accuracy risk | 2× T4 | **R2** TP=2 |
+| One user, lowest latency per token, if about 4 points lower GSM8K accuracy is acceptable | 1× T4 | **R1** INT4 |
+| One user, lowest latency at full precision | 2× T4 | **R2** TP=2 |
 | Many chat users within the interactive SLO | 1× or 2× T4 | **R3** |
 | Maximum throughput or lowest energy per token, no latency target (batch, offline) | 1× or 2× T4 | **R4** |
 | Many users sharing a long system prompt (RAG, agents, chat products) | any | **R5** prefix caching |
@@ -59,7 +59,7 @@ Config: `configs/experiments/t4_qwen3b_awq.yaml`
 - **Why it works.** Batch-1 decode is limited by reading the weights. INT4 weights are about a third of the bytes, so the read takes about a third of the time.
   Measured in the same session against FP16 on the same card (42–47 ms per token), INT4 is **about 3.5× faster** ([F2](findings.md#f2)).
 - **When not to use it.** Under heavy load: at c=256 the gain is only +2% (809.9 vs 792.0 tok/s).
-  Also, **accuracy has not been measured**, so run an eval such as GSM8K before shipping.
+- **It costs accuracy.** 80.2% on GSM8K against 84.1% for FP16, which fails the 99% gate ([F12](findings.md#f12)). Test it on your own task before shipping, or use R2.
 - No `--quantization` flag is needed. vLLM reads the AWQ config from the checkpoint and picks the kernel.
 
 ## R2: Lowest single-user latency on two T4s, using FP16 with TP=2
@@ -126,7 +126,9 @@ A p99 TTFT SLO has to be set together with a maximum prompt length.
   Config: `configs/experiments/t4x2_qwen3b_fp16_dp2.yaml`. Once compute-bound, DP beats TP by 17% because the replicas never synchronise ([F7](findings.md#f7)).
 - **Energy: one card loaded to c=256.** The T4 draws about 65 W at every load ([F1](findings.md#f1)), so J/token only falls as concurrency per card rises.
   Two cards at c=128 each (DP=2) cost more energy per token than one card at c=256. More GPUs buy throughput, not efficiency.
-- INT4 adds nothing here (+2%). Pick FP16 unless you also need R1's single-user latency from the same deployment.
+- INT4 adds almost nothing here (+2%) and loses about 4 points on GSM8K ([F12](findings.md#f12)). Pick FP16.
+- **Long documents, short answers.** The table is for chat prompts. A job of 256 documents, 1,024 tokens in and 128 out, on 1× T4 FP16 runs at 175 output tok/s:
+  about 4,900 documents an hour at 46.5 J each ([F13](findings.md#f13)). Config: `configs/experiments/t4_qwen3b_fp16_batch.yaml`
 
 ## R5: Many users sharing a long system prompt, so keep prefix caching on
 
@@ -236,7 +238,7 @@ Until that is measured, treat TRT-LLM's c=256 numbers as "defaults, untuned", no
 
 ## Not measured yet
 
-- Accuracy of AWQ-INT4 against FP16.
+- Accuracy of AWQ-INT4 on tasks other than GSM8K.
 - c=32 on two GPUs (R3 open point).
 - Long *unique* prompts with AWQ or TP=2 (R6).
 - Server-side `--max-num-seqs` as admission control.

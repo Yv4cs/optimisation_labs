@@ -162,28 +162,34 @@ ShareGPT.
 ## D-017 Accuracy gate
 A cheaper precision is only useful if the answers stay right. `make accuracy EXP=…` serves the experiment as for a
 benchmark and runs [lm-evaluation-harness](https://github.com/EleutherAI/lm-evaluation-harness) 0.4.13 against it.
-- **Task.** GSM8K, 1,319 grade-school maths questions, as lm-eval defines it: 5 worked examples in each prompt and greedy
-  decoding. Prompts are raw text with no chat template, as in D-003. A reply is right if its last number is the answer
-  (lm-eval's `flexible-extract`), and it may run to 1,024 tokens instead of lm-eval's default 256. Each run appends a
-  line to `results/accuracy.jsonl` with the result of every question; lm-eval's own log is kept, compressed, in
+- **Task.** GSM8K, 1,319 grade-school maths questions, as lm-eval defines it: 5 worked examples in each prompt and
+  greedy decoding. Prompts are raw text with no chat template, as in D-003. A reply may run to 1,024 tokens instead of
+  lm-eval's default 256, and is right if the number it gives as its answer equals the reference answer: the number
+  after the last `####`, else in the last `\boxed{}`, else the last number (`final_number`). Each run appends a line
+  to `results/accuracy.jsonl` with the result of every question; lm-eval's own log is kept, compressed, in
   `results/raw/`.
 - **Why not lm-eval's defaults.** A first check of 16 questions on FP16 scored 6% with `strict-match`, which accepts
-  only a number after `####`, and 50% with `flexible-extract`. Only 1 of the 16 replies used `####`, despite the
-  examples; others gave the answer as `\boxed{18}`, and at 256 tokens some solutions stopped before the answer. Both
-  settings were changed before any full run and before AWQ was tested. The strict score is still recorded
-  (`strict_accuracy_pct`).
+  only a number after `####`, and 50% with `flexible-extract`, which takes the last number in the reply. Only 1 of the
+  16 replies used `####`, despite the examples; others gave the answer as `\boxed{18}`, and at 256 tokens some
+  solutions stopped before the answer. With 1,024 tokens `flexible-extract` gave 69%, but still marked "needs to pay
+  `\boxed{64}` dollars for the 16 glasses" as 16. The length and the scoring rule were settled on those 16 FP16
+  questions, before the result of any full run or of AWQ was seen. Both lm-eval scores are still recorded.
 - **Gate.** An experiment names the experiment it is held to (`accuracy_reference`; AWQ-INT4 is held to FP16). It
   passes if its accuracy is at least 99% of the reference's, the target
   [MLPerf Inference](https://github.com/mlcommons/inference_policies/blob/master/inference_rules.adoc) sets against
   FP16 or FP32 references, GSM8K included. The comparison uses the reference's first full run, and only if both runs
   sent the same prompts (`prompts_sha`).
 - **Paired test.** Both runs answer the same questions, so `make gate` counts the questions only one of them got right
-  and applies an exact McNemar test, with a 95% interval for the difference. At 70% accuracy the gate's margin is 0.7
-  points, about 9 questions, so GSM8K alone cannot confirm a pass or a fail statistically. As in MLPerf, the gate
+  and applies an exact McNemar test, with a 95% interval for the difference. At 84% accuracy the gate's margin is 0.8
+  points, about 11 questions, so GSM8K can confirm a loss of several points but not a pass or a narrow fail. As in MLPerf, the gate
   applies to the measured accuracy; the test says whether the difference is more than chance.
 - **Run-to-run noise.** Greedy decoding is not bit-exact across batches: which requests share a batch changes the
   arithmetic slightly and can flip an answer. lm-eval keeps 64 requests in flight in every run, and the reference is
-  run twice; the answers that change between those two runs are the noise to compare the candidate's changes with.
+  run twice; the answers that change between those two runs are the noise to compare the candidate's changes with. On
+  the T4 no reply changed ([findings F12](findings.md#f12)).
+- **Scored after the run.** The three runs of 2026-12-26 used the code before `final_number`, so their `accuracy_pct` and
+  `correct` were recomputed from the saved replies; `notes` says so, and what the runs recorded at the time is
+  `flexible_accuracy_pct`.
 
 ## D-018 Capacity plan
 `make plan RPS=…` (`src/infer_lab/plan.py`) answers how many GPUs a demand needs, and what they draw and cost, using

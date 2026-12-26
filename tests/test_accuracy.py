@@ -7,6 +7,7 @@ import pytest
 from infer_lab import accuracy
 from infer_lab.accuracy import (
     AccuracyRecord,
+    final_number,
     gates,
     lm_eval_command,
     load_records,
@@ -22,13 +23,17 @@ AWQ = load_experiment(CONFIGS / "t4_qwen3b_awq.yaml")
 ENV = {"git_commit": "abc", "gpu": "Tesla T4", "runtime_version": "0.33.0", "model_revision": None, "lm_eval": "0.4.13"}
 
 
-def _write_samples(path: Path, strict: str, flexible: str) -> None:
-    """lm-eval's samples file: one line per question and filter, not in doc_id order."""
+def _write_samples(path: Path, right: str, strict: str) -> None:
+    """lm-eval's samples file: one line per question and filter, not in doc_id order. `right`: whether each reply
+    gives the answer, 4; `strict`: lm-eval's strict-match score."""
     lines = [
-        {"doc_id": i, "filter": name, "exact_match": float(ok == "1"), "prompt_hash": f"p{i}", "resps": [["#### 4"]]}
-        for name, answers in [("flexible-extract", flexible), ("strict-match", strict)]
-        for i, ok in reversed(list(enumerate(answers)))
-    ]
+        {
+            "doc_id": i, "filter": name, "exact_match": float(score[i] == "1"), "prompt_hash": f"p{i}",
+            "target": "2 + 2 = 4\n#### 4", "resps": [["So \\boxed{4} for 9." if ok == "1" else "So \\boxed{5}."]],
+        }
+        for name, score in [("flexible-extract", "0" * len(right)), ("strict-match", strict)]
+        for i, ok in reversed(list(enumerate(right)))
+    ]  # fmt: skip
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(json.dumps(line) + "\n" for line in lines))
 
@@ -74,16 +79,37 @@ def test_lm_eval_sends_raw_gsm8k_prompts_to_the_server(tmp_path):
 
 
 def test_samples_become_one_record(tmp_path):
-    _write_samples(tmp_path / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "001", "101")
+    _write_samples(tmp_path / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "101", "001")
     record = make_record(AWQ, ENV, read_samples(tmp_path), limit=None)
 
     assert record.correct == "101"  # in doc_id order
     assert record.accuracy_pct == pytest.approx(200 / 3)
     assert record.strict_accuracy_pct == pytest.approx(100 / 3)
+    assert record.flexible_accuracy_pct == 0  # lm-eval takes the 9 after the answer
     assert (record.experiment, record.reference) == (AWQ.name, "t4-qwen2.5-3b-fp16-vllm")
     assert record.harness_version == "0.4.13"
     same_prompts = make_record(AWQ, ENV, read_samples(tmp_path), limit=None)
     assert record.prompts_sha == same_prompts.prompts_sha
+
+
+@pytest.mark.parametrize(
+    ("reply", "number"),
+    [
+        ("so \\[ 8 = 64 \\]\n\nKylar needs to pay \\(\\boxed{64}\\) dollars for the 16 glasses.", 64),
+        ("John is 495 miles from home at the end of those 4 hours.\n\n#### 495\n\n", 495),
+        ("\\[\n\\boxed{195{,}000}\n\\]", 195000),
+        ("\\boxed{\\$1,200.50}", 1200.5),
+        ("\\boxed{64 \\text{ dollars}} in 3 days", 64),
+        ("\\boxed{9 \\times 2 = 18}", 18),
+        ("first \\boxed{3}, then \\boxed{7}", 7),
+        ("She makes $18.00 every day.", 18),
+        ("#### -5", -5),
+        ("It takes 3 bolts, so the total is \\boxed{three}. That is 3.", 3),
+        ("I do not know", None),
+    ],
+)
+def test_final_number_is_the_answer_the_reply_gives(reply, number):
+    assert final_number(reply) == number
 
 
 def test_a_missing_question_is_an_error(tmp_path):
@@ -147,7 +173,7 @@ def test_run_accuracy_serves_one_replica_and_keeps_a_compressed_log(tmp_path, mo
 
     def fake_lm_eval(cmd, check):
         out = Path(cmd[cmd.index("--output_path") + 1])
-        _write_samples(out / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "0100", "1101")
+        _write_samples(out / "Qwen__Qwen2.5-3B-Instruct-AWQ/samples_gsm8k_2026-12-19T10-00-00.jsonl", "1101", "0100")
 
     monkeypatch.setattr(accuracy, "ServerGroup", FakeServers)
     monkeypatch.setattr(accuracy.subprocess, "run", fake_lm_eval)

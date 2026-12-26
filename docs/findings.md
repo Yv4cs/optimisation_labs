@@ -18,6 +18,8 @@ which configuration to run for which goal is in [recipes.md](recipes.md).
 | [F9](#f9) | Measurement lessons | all |
 | [F10](#f10) | Power profiles: a busy H100 is a flat load at its 700 W limit; batch size is a poor power knob | H100, T4 |
 | [F11](#f11) | Under random arrivals a T4 serves half its peak rate on time; past that, goodput collapses while tok/s rises | T4 |
+| [F12](#f12) | AWQ-INT4 fails the accuracy gate: 80.2% on GSM8K against 84.1% for FP16 | T4 |
+| [F13](#f13) | An offline job of long documents spends 85% of its time on steps that read prompts | T4 |
 
 ---
 
@@ -68,7 +70,8 @@ in the same session) but only +2% at c=256 (809.9 vs 792.0 tok/s).
 step is compute-bound. Hopper has FP8 tensor cores, so FP8 also speeds up the math. The T4 has no INT4 tensor
 path for AWQ: the weights are dequantised inside the kernel, so the byte saving stops mattering.
 
-**Not measured:** accuracy of FP8 vs BF16 and of INT4 vs FP16. Run an eval (e.g. GSM8K) before shipping either.
+**Accuracy.** The INT4 checkpoint loses about 4 points on GSM8K and fails the accuracy gate (F12). FP8 against BF16 is
+not measured; run an eval before shipping it.
 
 ---
 
@@ -375,3 +378,81 @@ reading in these results.
 while tok/s varies by 2%, so the CV gate does not catch it. At 2 requests/s and above the queue was mostly still
 growing when a run ended, so a longer run would score lower. The run ids are the `q` levels of
 `t4-qwen2.5-3b-fp16-vllm-poisson` in `results/runs.jsonl`.
+
+---
+
+<a id="f12"></a>
+## F12. AWQ-INT4 fails the accuracy gate
+
+GSM8K, 1,319 questions, 5 examples per prompt, greedy decoding, on the same T4 vLLM setups as the speed runs. An
+experiment passes with at least 99% of its reference's accuracy (methodology D-017).
+
+| Qwen2.5-3B on T4 | Right answers | Accuracy | Gate |
+|---|---:|---:|---|
+| FP16 (reference, both runs) | 1,109 of 1,319 | 84.1% | |
+| AWQ-INT4 | 1,058 of 1,319 | 80.2% | **Fail**, needs 83.2% |
+
+**The loss is more than chance.** Only FP16 got 117 of the questions right, and only AWQ 66 (exact McNemar p = 0.0002).
+The 95% interval for the difference is −5.9 to −1.9 points, and the gate allows −0.8. Run-to-run noise does not
+explain it: the two FP16 runs, on separately started servers, gave the same text for all 1,319 questions.
+
+**What it means for F2.** At c=1, INT4 trades about 4 points on this task for 3.5× the speed. At c=256 it gains 2% in
+throughput, which does not justify the loss.
+
+**The scoring rule matters as much as the precision.** The same replies under three rules:
+
+| Rule | FP16 | AWQ-INT4 | Gate |
+|---|---:|---:|---|
+| Stated answer: after `####`, else in `\boxed{}`, else the last number (used here) | 84.1% | 80.2% | Fail |
+| lm-eval `flexible-extract`: the last number in the reply | 79.3% | 77.7% | Fail, but p = 0.17 |
+| lm-eval `strict-match`: only a number after `####` | 11.8% | 16.8% | Pass |
+
+- `strict-match` mostly measures format. AWQ follows the `####` of the examples more often (273 replies against 201),
+  so it looks better there.
+- `flexible-extract` marks right answers wrong when the reply names another number after the answer, or writes it as
+  `64.00`. That cost FP16 63 questions and AWQ 33, which hid part of the gap.
+- The rule used here was fixed on 16 FP16 questions before these results were seen, and the runs were then scored from
+  their saved replies. Reading every reply marked wrong that has neither `####` nor `\boxed{}` found three right answers
+  misread, one from FP16 and two from AWQ. Counting them would give 84.2% and 80.4%, still a fail. The rule was left
+  as it was.
+
+**Limits.** One task (grade-school maths), one 3B model and one published checkpoint (`Qwen/Qwen2.5-3B-Instruct-AWQ`).
+Other tasks may lose more or less. FP8 on the H100 has not been tested. The records are in `results/accuracy.jsonl`.
+
+---
+
+<a id="f13"></a>
+## F13. An offline job of long documents spends most of its time reading
+
+The batch template (methodology D-016): 256 synthetic documents of 1,024 tokens sent at once, 128 tokens out for each,
+as in summarising. T4, Qwen2.5-3B FP16, vLLM, 3 repeats, no failed request. The chat runs at 256 requests in flight
+(F1) use the same model and server settings.
+
+| | Batch job | Chat, c=256 |
+|---|---:|---:|
+| Tokens in / out per request | 1,024 / 128 | 221 / 256 |
+| Requests/s | 1.37 | 3.09 |
+| Output tok/s | 175 | 792 |
+| Input + output tok/s | 1,577 | 1,475 |
+| Power | 63.6 W | 64.6 W |
+| J per output token | 0.363 | 0.082 |
+| J per request | 46.5 | 20.9 |
+
+**Output tokens per second misleads across workloads.** By that number the batch job is 4.5× slower and costs 4.4× the
+energy. Counting input tokens too, the GPU handles about as many tokens per second at the same power; most of them
+are read, not written. Compare offline jobs by documents: 256 take 187 s, about 4,900 an hour and 77,000 per kWh of
+GPU energy.
+
+**Where the time goes.** 136 of the job's 296 steps lasted over 0.6 s (median 1.18 s), and they took 158 of the
+187 s. Those are the steps that also read new prompts. The other steps only write, at a median of 0.15 s. So a faster prefill
+would shorten this job, and faster decoding would do little.
+
+**The KV-cache fills here too.** At 1,152 tokens per request the 194,160-token pool holds about 168 full requests (F6).
+The log shows up to 182 running, at 99.6% usage, and about 75 waiting until the first ones finish. The last document
+got its first token after 169 s, which matters only if someone is waiting for it.
+
+**Repeatability.** The three repeats differ by 0.1% in tok/s: every request has the same length and all arrive at once,
+so the server does the same work each time.
+
+**Limits.** One job size and one document length, on one T4. The documents are synthetic, and prefix caching was off.
+The run ids are the `t4-qwen2.5-3b-fp16-vllm-batch` lines of `results/runs.jsonl`.
