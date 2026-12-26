@@ -292,12 +292,12 @@ def print_plan(
 
     if plan.options:
         print("\nRead with care (D-018):")
-        print("- Power and energy are GPU board only, at the measured level; below 100% load a fleet is less efficient.")
+        print("- Power and energy are GPU board only, at the measured level; a fleet at lower load is less efficient.")
         print("- Demand is assumed to have the request lengths listed under Evidence.")
         print(f"- Prices per GPU-hour: {', '.join(f'{name} USD {usd:g}' for name, usd in prices)}; '-' means no price.")
     if any(not o.point.open_loop for o in plan.options) and workload not in NO_SLO:
-        print("- Closed-loop levels hold a steady number of requests. Random arrivals queue more, so allow headroom")
-        print("  (--max-load) until the setup has been measured with Poisson arrivals.")
+        print("- Closed-loop levels hold a steady number of requests; the rate a setup takes under random arrivals can")
+        print("  differ (findings F11). Allow headroom (--max-load) until it has been measured with Poisson arrivals.")
 
 
 def _mean(values) -> float | None:

@@ -1,6 +1,6 @@
-"""SVG charts for docs/findings.md F10, each in a light and a dark version, with no plotting dependency.
+"""SVG charts for docs/findings.md F10 and F11, each in a light and a dark version, with no plotting dependency.
 
-`python -m infer_lab.figures` reads results/ and writes docs/img/f10-*.svg. The series colours are the first
+`python -m infer_lab.figures` reads results/ and writes docs/img/f10-*.svg and f11-*.svg. The series colours are the first
 three slots of a categorical palette checked for colour-blind separation on both surfaces.
 """
 
@@ -161,6 +161,28 @@ def power_vs_throughput(
     return _svg(width, height, "H100 throughput against power, 1 to 256 concurrent requests", desc, t, body)
 
 
+def goodput_vs_rate(levels: Sequence[tuple[float, float, float]], t: dict) -> str:
+    """levels: (requests/s offered, completed, met the SLO), in order of the rate offered."""
+    width, height = 720, 380
+    f = Frame((64, 72, 580, 316), xmax=3.2, ymax=2.6)
+    lines = [("Completed", "blue", 1), ("Met the SLO", "orange", 2)]
+    body = _legend(64, 24, [(label, t[key]) for label, key, _ in lines], t, dots=True)
+    body.append(_text(f.left - 8, f.top - 16, "Requests per second"))
+    body += _y_grid(f, t, [0, 0.5, 1, 1.5, 2, 2.5], lambda v: f"{v:g}")
+    body += _x_ticks(f, [q for q, _, _ in levels], lambda v: f"{v:g}")
+    body.append(_text((f.left + f.right) / 2, height - 12, "Requests per second offered, random arrivals",
+                      anchor="middle"))
+    for label, key, col in lines:
+        points = [(f.x(lvl[0]), f.y(lvl[col])) for lvl in levels]
+        body.append(_polyline(points, t[key]))
+        body += [_dot(x, y, t[key], t["surface"]) for x, y in points]
+        body.append(_text(points[-1][0] + 12, points[-1][1] + 4, label))
+    q, _, good = max(levels, key=lambda lvl: lvl[2])
+    body.append(_text(f.x(q), f.y(good) + 46, f"peak {good:.2f}/s", anchor="middle"))
+    desc = "; ".join(f"{q:g} offered: {done:.2f} completed, {good:.2f} met the SLO" for q, done, good in levels)
+    return _svg(width, height, "Requests completed and requests within the SLO on one T4", desc, t, body)
+
+
 def _accepted(runs: Sequence[RunRecord]) -> list[RunRecord]:
     return [r for r in runs if "discarded" not in r.notes]
 
@@ -191,6 +213,17 @@ def _levels(runs: Sequence[RunRecord], profiles: dict[str, dict], experiment: st
     ]
 
 
+def _rates(runs: Sequence[RunRecord], experiment: str) -> list[tuple[float, float, float]]:
+    by_rate: dict[float, list[RunRecord]] = defaultdict(list)
+    for r in _accepted(runs):
+        if r.experiment == experiment:
+            by_rate[r.request_rate].append(r)
+    return [
+        (q, statistics.fmean(r.req_per_s for r in rs), statistics.fmean(r.goodput_req_per_s for r in rs))
+        for q, rs in sorted(by_rate.items())
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results", default="results")
@@ -213,10 +246,12 @@ def main() -> None:
         "BF16, 256 → 64 requests:",
         f"power −{(1 - w64 / w256) * 100:.0f}%, throughput −{(1 - tps64 / tps256) * 100:.0f}%",
     ]
+    rates = _rates(runs, "t4-qwen2.5-3b-fp16-vllm-poisson")
     for name, theme in THEMES.items():
         (out / f"f10-power-over-time-{name}.svg").write_text(power_over_time(over_time, theme))
         (out / f"f10-power-vs-throughput-{name}.svg").write_text(power_vs_throughput(vs_throughput, note, theme))
-    print(f"wrote 4 charts to {out}")
+        (out / f"f11-goodput-{name}.svg").write_text(goodput_vs_rate(rates, theme))
+    print(f"wrote 6 charts to {out}")
 
 
 if __name__ == "__main__":

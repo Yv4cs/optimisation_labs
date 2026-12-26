@@ -32,11 +32,15 @@ Cost assumes USD 4.39/h (RunPod Secure Cloud) with the GPU busy for the whole ho
 | [Tensor parallel beats replicas until the GPU is compute-bound](docs/findings.md#f7): 2.3× faster for one user, 14% slower at 256 requests | 2× T4 |
 | [The H100 is 12–29× faster than a T4 but only 3× more energy-efficient](docs/findings.md#f8); both run at their power cap under full load | T4, H100 |
 | [A busy H100 is a flat load just under its 700 W limit](docs/findings.md#f10): going from 256 to 64 requests saves 6% of power and costs 48% of throughput | H100, T4 |
+| [Under random arrivals, a T4 serves half its peak rate on time](docs/findings.md#f11): past 1.5 requests/s, throughput keeps rising while requests served within the latency target collapse | T4 |
 
 ## What is measured
 
 - **Workload:** ShareGPT prompts, exactly 256 output tokens per request (`temperature=0`, `ignore_eos`), sent at a
-  fixed number of concurrent requests (1 to 256). Warm-up requests are excluded.
+  fixed number of concurrent requests (1 to 256), or at random times at a fixed average rate. Warm-up requests are
+  excluded.
+- **Goodput:** with random arrivals, the requests per second that meet a latency target (first token within 2 s, at
+  most 100 ms per token after it).
 - **Throughput:** output tokens per second over the whole run.
 - **Latency:** time to first token (TTFT, p50 and p99) and time per output token (ITL, or TPOT on H100).
 - **Energy:** GPU power from NVML sampled every 100 ms, integrated over the run and divided by output tokens.
@@ -60,7 +64,8 @@ and TPOT ≤ 100 ms for 99% of requests:
 | Qwen3-8B FP8 | 2 | 78% | 1.37 kW | 91.1M | USD 0.095 |
 | Qwen3-8B BF16 | 3 | 69% | 2.09 kW | 66.1M | USD 0.143 |
 
-These rest on closed-loop runs, so random arrivals will need headroom (`--max-load`). Tokens per kWh is at the
+These rest on closed-loop runs; the H100 has not been measured under random arrivals, so allow headroom
+(`--max-load`, [F11](docs/findings.md#f11)). Tokens per kWh is at the
 measured load level, and cost includes the idle share of the fleet. The command prints the run ids behind every row;
 the rules are in [methodology D-018](docs/methodology.md).
 
@@ -109,5 +114,6 @@ On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
 - Output quality was not measured for FP8 or INT4. Check accuracy before relying on either.
 - The TensorRT-LLM CUDA-graph fix is prepared but not yet measured.
 - Energy covers the GPU board only, not the host, power supply losses or cooling.
-- Load is closed-loop: a fixed number of requests in flight. Random arrivals, as in production, are not measured.
+- Random arrivals, as in production, are measured on one T4 only. Every H100 number is closed-loop, with a fixed
+  number of requests in flight.
 - A single-process load generator limits latency resolution above about 20,000 tok/s.

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 380" width="720" height="380" role="img" aria-labelledby="title desc">
+<title id="title">Requests completed and requests within the SLO on one T4</title>
+<desc id="desc">0.5 offered: 0.49 completed, 0.47 met the SLO; 1 offered: 0.97 completed, 0.92 met the SLO; 1.5 offered: 1.42 completed, 1.28 met the SLO; 2 offered: 1.82 completed, 1.17 met the SLO; 2.5 offered: 2.08 completed, 0.34 met the SLO; 3 offered: 2.39 completed, 0.21 met the SLO</desc>
+<style>text { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 12px; fill: #c3c2b7; } .tick { fill: #898781; font-variant-numeric: tabular-nums; } .key { font-size: 13px; }</style>
+<rect width="720" height="380" rx="8" fill="#1a1a19"/>
+<polyline points="64.0,24.0 82.0,24.0" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="73.0" cy="24.0" r="5" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/>
+<text class="key" x="90.0" y="28.5" text-anchor="start">Completed</text>
+<polyline points="178.8,24.0 196.8,24.0" fill="none" stroke="#d95926" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="187.8" cy="24.0" r="5" fill="#d95926" stroke="#1a1a19" stroke-width="2"/>
+<text class="key" x="204.8" y="28.5" text-anchor="start">Met the SLO</text>
+<text x="56.0" y="56.0" text-anchor="start">Requests per second</text>
+<line x1="64" x2="580" y1="316.5" y2="316.5" stroke="#383835" stroke-width="1"/>
+<text class="tick" x="56.0" y="320.0" text-anchor="end">0</text>
+<line x1="64" x2="580" y1="269.5" y2="269.5" stroke="#2c2c2a" stroke-width="1"/>
+<text class="tick" x="56.0" y="273.1" text-anchor="end">0.5</text>
+<line x1="64" x2="580" y1="222.5" y2="222.5" stroke="#2c2c2a" stroke-width="1"/>
+<text class="tick" x="56.0" y="226.2" text-anchor="end">1</text>
+<line x1="64" x2="580" y1="175.5" y2="175.5" stroke="#2c2c2a" stroke-width="1"/>
+<text class="tick" x="56.0" y="179.2" text-anchor="end">1.5</text>
+<line x1="64" x2="580" y1="128.5" y2="128.5" stroke="#2c2c2a" stroke-width="1"/>
+<text class="tick" x="56.0" y="132.3" text-anchor="end">2</text>
+<line x1="64" x2="580" y1="81.5" y2="81.5" stroke="#2c2c2a" stroke-width="1"/>
+<text class="tick" x="56.0" y="85.4" text-anchor="end">2.5</text>
+<text class="tick" x="144.6" y="334.0" text-anchor="middle">0.5</text>
+<text class="tick" x="225.2" y="334.0" text-anchor="middle">1</text>
+<text class="tick" x="305.9" y="334.0" text-anchor="middle">1.5</text>
+<text class="tick" x="386.5" y="334.0" text-anchor="middle">2</text>
+<text class="tick" x="467.1" y="334.0" text-anchor="middle">2.5</text>
+<text class="tick" x="547.8" y="334.0" text-anchor="middle">3</text>
+<text x="322.0" y="368.0" text-anchor="middle">Requests per second offered, random arrivals</text>
+<polyline points="144.6,269.7 225.2,225.2 305.9,182.8 386.5,145.2 467.1,120.5 547.8,91.7" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="144.6" cy="269.7" r="5" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="225.2" cy="225.2" r="5" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="305.9" cy="182.8" r="5" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="386.5" cy="145.2" r="5" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="467.1" cy="120.5" r="5" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="547.8" cy="91.7" r="5" fill="#3987e5" stroke="#1a1a19" stroke-width="2"/>
+<text x="559.8" y="95.7" text-anchor="start">Completed</text>
+<polyline points="144.6,271.5 225.2,229.4 305.9,195.6 386.5,205.9 467.1,283.7 547.8,296.5" fill="none" stroke="#d95926" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="144.6" cy="271.5" r="5" fill="#d95926" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="225.2" cy="229.4" r="5" fill="#d95926" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="305.9" cy="195.6" r="5" fill="#d95926" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="386.5" cy="205.9" r="5" fill="#d95926" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="467.1" cy="283.7" r="5" fill="#d95926" stroke="#1a1a19" stroke-width="2"/>
+<circle cx="547.8" cy="296.5" r="5" fill="#d95926" stroke="#1a1a19" stroke-width="2"/>
+<text x="559.8" y="300.5" text-anchor="start">Met the SLO</text>
+<text x="305.9" y="241.6" text-anchor="middle">peak 1.28/s</text>
+</svg>

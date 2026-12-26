@@ -135,8 +135,8 @@ ones have finished, so a server that falls behind builds a queue, as it would in
 - **SLO capacity**, computed at report time: the highest tested rate at which the repeats' mean attainment is at
   least 99%, and separately at least 90%, the target [DistServe](https://arxiv.org/abs/2401.09670) uses.
 - **Known limits.** In the T4 baseline at one request, TTFT grew by about 0.83 ms per prompt token, so prompts above
-  about 2,400 tokens, 1.5% of the ShareGPT prompts used, miss 2 s even on an idle server; 99% attainment may be out
-  of reach on a T4 at any rate. At H100 rates 300 requests arrive within seconds, so H100 sweeps need more requests
+  about 2,400 tokens, 1.5% of the ShareGPT prompts used, miss 2 s even on an idle server; 99% attainment proved out
+  of reach on a T4 at any tested rate ([findings F11](findings.md#f11)). At H100 rates 300 requests arrive within seconds, so H100 sweeps need more requests
   per rate to keep the arrival window long compared with a request's lifetime.
 
 ## D-016 Workload templates: batch and embeddings
@@ -193,8 +193,9 @@ length, and every row cites its run ids.
   with 95% confidence. Without this rule, 64 requests on a T4 that happened to include no long prompt read as 100%
   attainment, at a level whose siblings with more prompts miss 99%.
 - **Closed or open loop.** Once a setup has Poisson runs (D-015), only those are used, and capacity is the offered
-  rate. Until then capacity is the closed-loop request rate. That is optimistic for real traffic, because random
-  arrivals bunch up and queue. The output says which one was used, and `--max-load 0.7` plans each GPU at 70% of it.
+  rate. Until then capacity is the closed-loop request rate, which can be off in either direction: on a T4 at 90%
+  attainment closed loop gave 1.33 requests/s and random arrivals 1.5, from a coarse grid of levels in both
+  ([findings F11](findings.md#f11)). The output says which one was used, and `--max-load 0.7` plans each GPU at 70%.
 - **GPUs.** Demand ÷ (capacity × max load), rounded up to whole units; a TP=2 or DP=2 unit is two GPUs.
 - **Power.** GPUs × the p95 of 1-s power (D-014) at that level, a level to provision for. GPU boards only.
 - **Energy.** Tokens per kWh = 3.6 × 10⁶ ÷ J per token, at the measured level. A fleet running below that level is

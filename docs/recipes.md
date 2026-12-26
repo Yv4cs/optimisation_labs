@@ -97,6 +97,10 @@ Every measured level that meets **TTFT p50 ≤ 1 s and ITL p50 ≤ 50 ms**, taki
 DP=2 scaled almost perfectly in the two-GPU sweep: at concurrency c it matched two single cards running c/2 each, within 8% ([F7](findings.md#f7)). So DP=2 at c=32 should look like two single cards at c=16 each, about **680 tok/s at ~39 ms ITL**, which would beat TP=2.
 That is a prediction, not a measurement. The configs `t4x2_qwen3b_fp16_{tp2,dp2}_c32.yaml` measure it in about 30 minutes on Kaggle.
 
+**With random arrivals** instead of a fixed number of users, one T4 (FP16) took 1.5 requests/s with 90% of requests
+inside TTFT ≤ 2 s and TPOT ≤ 100 ms, and 1 request/s with margin. Beyond about 60 requests in flight nearly every
+request is late ([F11](findings.md#f11)).
+
 **Enforcing it in production.** The benchmark capped concurrency on the client side. On a server, the equivalent is admission control: cap the running batch with `--max-num-seqs N` and let extra requests queue. Queued requests add to TTFT. We did not benchmark the server-side cap.
 
 **About TTFT p99.** It is 2–4 s even when the median looks fine. At low load the cause is long prompts, not queueing: about 0.83 ms per prompt token of prefill on a T4 ([F6](findings.md#f6)).

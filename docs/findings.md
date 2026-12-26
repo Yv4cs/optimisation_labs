@@ -17,6 +17,7 @@ which configuration to run for which goal is in [recipes.md](recipes.md).
 | [F8](#f8) | T4 to H100: 12–29× faster, only 3× less energy per token | T4, H100 |
 | [F9](#f9) | Measurement lessons | all |
 | [F10](#f10) | Power profiles: a busy H100 is a flat load at its 700 W limit; batch size is a poor power knob | H100, T4 |
+| [F11](#f11) | Under random arrivals a T4 serves half its peak rate on time; past that, goodput collapses while tok/s rises | T4 |
 
 ---
 
@@ -316,6 +317,61 @@ out of work and sat idle for the last 0.4, 5.5 and 14.6 s of the three 3-minute 
 still serving. Throughput ranked the same way: 1,443, 1,370 and 1,315 tok/s. DP=2's repeats spread twice as
 widely as TP=2's (CV 4.6% against 2.2%); with tensor parallel both GPUs always finished together.
 
-**Not measured yet:** idle power and the ramp from idle (each run started right after the previous one; the
-runner now records a 10-s idle window before each level), host and cooling power, power under random arrivals,
-and a power-limit sweep.
+**Not measured yet:** H100 idle power, the ramp from idle (each run started right after the previous one), host and
+cooling power, and a power-limit sweep. Idle power and power under random arrivals on a T4 are in F11.
+
+---
+
+<a id="f11"></a>
+## F11. Under random arrivals, a T4 serves half its peak rate within the latency target
+
+F1 to F10 hold a fixed number of requests in flight. Here requests arrive at random at a set average rate, as from
+independent users, and each must meet the SLO: first token within 2 s and TPOT of 100 ms or less (methodology D-015).
+T4, Qwen2.5-3B FP16, vLLM, 3 repeats of 300 requests per rate. No request failed.
+
+| Requests/s offered | tok/s | Met SLO | Repeats (%) | Met SLO per second | TTFT p50 | TPOT p50 | J/token |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.5 | 126 | 96.2% | 95.0 / 96.7 / 97.0 | 0.47 | 126 ms | 36 ms | 0.527 |
+| 1 | 248 | 95.4% | 97.7 / 95.7 / 93.0 | 0.92 | 158 ms | 46 ms | 0.268 |
+| 1.5 | 363 | 90.4% | 89.7 / 86.0 / 95.7 | **1.28** | 198 ms | 68 ms | 0.181 |
+| 2 | 466 | 64.8% | 93.7 / 35.0 / 65.7 | 1.17 | 284 ms | 94 ms | 0.141 |
+| 2.5 | 533 | 16.4% | 12.3 / 6.7 / 30.3 | 0.34 | 481 ms | 167 ms | 0.122 |
+| 3 | 612 | 8.6% | 0.0 / 20.3 / 5.3 | 0.21 | 473 ms | 157 ms | 0.106 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/f11-goodput-dark.svg">
+  <img src="img/f11-goodput-light.svg" width="720" alt="Requests per second completed and requests per second that met the SLO, against the rate offered, on one T4. Completed requests rise from 0.49 to 2.39 per second. Requests that met the SLO rise to 1.28 per second at 1.5 offered, then fall to 0.21 at 3.">
+</picture>
+
+**Capacity.** At least 90% of requests met the SLO up to 1.5 requests/s, about half of the 3.1/s this setup completes
+with 256 requests in flight (F1). The margin is thin: two of the three repeats at 1.5 were below 90%. At 1
+request/s every repeat was at 93% or more. No tested rate reached 99%.
+
+**Throughput and energy point the wrong way.** Past 1.5 requests/s, tokens per second keep rising and energy per token
+keeps falling, while fewer users get a reply on time. At 3 requests/s the GPU looks its best, at 612 tok/s and 0.106
+J/token, and serves 0.21 requests/s within the SLO, a sixth of what it manages at 1.5.
+
+**Why it collapses instead of levelling off.** Every decode step serves all requests in flight, so TPOT grows with
+their number. Pooled over all rates, 2% of requests exceeded 100 ms per token when 20 to 40 were in flight during
+their decode, 22% at 40 to 60, and 85% at 60 to 80. From 2 requests/s the number in flight tends to grow for as long
+as requests keep arriving (at 2.5, from about 40 in the first third of a run to about 125 in the last), and once it
+passes about 60 nearly everyone is late.
+
+**Why 99% is out of reach.** At 0.5 and 1 request/s every miss was a slow first token. All 35 prompts above 2,400
+tokens missed, about 2% of requests, because reading them alone takes a T4 more than 2 s (F6). Of the other 40
+misses, 38 overlapped another request's prefill of more than 1,000 tokens. Meeting 99% needs a limit on prompt length
+or a looser TTFT target, not a lower rate.
+
+**Closed-loop runs do not predict this rate.** With 16 requests in flight the same setup completed 1.33 requests/s and
+92% met the SLO; with 32, 1.77 requests/s and 56%. Random arrivals at 1.5 gave 90%, and at 2, 65%. Closed loop was the
+harsher test here, most likely because every request generates exactly 256 tokens, so requests that start together
+finish together and their replacements queue for prefill as a group (the waves in F10).
+
+**Power.** The GPU drew 65–67 W (1-s median) at every rate, so energy per token depends only on how many requests share
+that power: 5× less at 3 requests/s than at 0.5. With the server up and no requests it drew 30–34 W, the first idle
+reading in these results.
+
+**Limits.** One T4 in one session. Attainment near the edge varies widely between repeats (35% to 94% at 2 requests/s)
+while tok/s varies by 2%, so the CV gate does not catch it. At 2 requests/s and above the queue was mostly still
+growing when a run ended, so a longer run would score lower. The run ids are the `q` levels of
+`t4-qwen2.5-3b-fp16-vllm-poisson` in `results/runs.jsonl`.
