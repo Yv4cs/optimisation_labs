@@ -88,6 +88,15 @@ class GpuSampler:
         except self._nvml.NVMLError:
             return None  # not supported on every GPU
 
+    def trim(self, start_s: float, end_s: float) -> None:
+        """Keep only the samples between two perf_counter() times, for a block that outlasts the load."""
+        self.samples = [s for s in self.samples if start_s <= s.t_s <= end_s]
+        by_gpu: dict[int, list[float]] = defaultdict(list)
+        for s in self.samples:
+            if s.energy_mj is not None:
+                by_gpu[s.gpu].append(s.energy_mj)
+        self.energy_counter_j = sum(e[-1] - e[0] for e in by_gpu.values()) / 1000 if by_gpu else None
+
     @property
     def duration_s(self) -> float:
         if len(self.samples) < 2:

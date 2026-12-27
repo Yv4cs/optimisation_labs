@@ -1,0 +1,26 @@
+# Embeddings on 1x H100 (docs/methodology.md D-016): prefill only, one 512-token chunk per request, as in
+# t4_qwen3-embedding-0.6b_fp16.yaml. BF16 is the checkpoint's own precision.
+name: h100-qwen3-embedding-0.6b-bf16-vllm
+milestone: M7
+runtime: vllm
+model: Qwen/Qwen3-Embedding-0.6B
+precision: bf16
+workload: embeddings
+tp: 1
+dp: 1
+max_model_len: 1024
+prefix_caching: false
+extra_server_args: ["--runner", "pooling", "--convert", "embed"]  # serve the Qwen3 decoder as an embedding model
+interconnect: SXM  # H100 SXM5; change to PCIe if the pod is an H100 PCIe
+pod_hourly_usd: 4.39  # RunPod Secure Cloud; change it if the pod shows another price
+
+concurrency: [1, 16, 64, 256]
+dataset:
+  kind: long_context
+  input_len: 512
+  output_len: 0
+min_requests: 1024
+requests_per_slot: 8
+warmup_requests: 16
+repeats: 3
+max_cv: 0.05

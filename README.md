@@ -99,13 +99,16 @@ make profiles                                             # power profile of eve
 make plan RPS=100 ARGS="--gpu H100 --model Qwen3-8B"      # GPUs, power, energy and cost for a demand, no GPU needed
 ```
 
-On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
+On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets. On a rented H100, `scripts/h100_session.sh` runs
+a whole session unattended within a time and cost limit; `--list` shows its steps and `--dry-run` tries it on a T4
+([methodology D-019](docs/methodology.md)).
 
 ## Repository layout
 
 - `src/infer_lab/`: server launcher, load generator, metrics, NVML power sampler, power profiles, capacity
   planner, run schema
 - `configs/experiments/`: one YAML file per experiment
+- `scripts/h100_session.sh`: one unattended H100 session, with a budget
 - `results/runs.jsonl`: one record per measured run; `results/raw/` holds per-request and power CSVs;
   `results/profiles.jsonl` holds one power profile per run and `results/accuracy.jsonl` one record per GSM8K run
 - `docs/findings.md`: what the measurements showed, with evidence
@@ -121,4 +124,5 @@ On Kaggle, `notebooks/kaggle_driver.ipynb` runs the same make targets.
 - Energy covers the GPU board only, not the host, power supply losses or cooling.
 - Random arrivals, as in production, are measured on one T4 only. Every H100 number is closed-loop, with a fixed
   number of requests in flight.
-- A single-process load generator limits latency resolution above about 20,000 tok/s.
+- In the runs so far a single-process load generator limits latency resolution above about 20,000 tok/s. Poisson runs
+  can now split the load over several processes; closed-loop runs cannot.

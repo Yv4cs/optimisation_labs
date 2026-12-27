@@ -59,14 +59,16 @@ def _sharegpt(tokenizer, n: int, max_prompt_tokens: int, seed: int) -> list[Prom
 
 
 def _long_context(tokenizer, n: int, input_len: int, seed: int) -> list[Prompt]:
-    # Tokenize the joined text: joining tokenized pieces counts tokens that merge when the server re-tokenizes them.
-    filler = _FILLER * (2 * input_len // len(tokenizer.encode(_FILLER, add_special_tokens=False)) + 1)
+    # Tokenize the repeated text as one: joining tokenized copies counts tokens that merge when the server
+    # tokenizes the prompt again.
+    repeats = 2 * input_len // len(tokenizer.encode(_FILLER, add_special_tokens=False)) + 1
+    filler_ids = tokenizer.encode(_FILLER * repeats, add_special_tokens=False)
 
     prompts = []
     for i in range(n):
         # A unique head means requests never share a cached prefix by accident.
-        ids = tokenizer.encode(f"Request {seed}-{i}. Summarise this text.\n\n{filler}", add_special_tokens=False)
-        text = tokenizer.decode(ids[:input_len])
+        head_ids = tokenizer.encode(f"Request {seed}-{i}. Summarise this text.\n\n", add_special_tokens=False)
+        text = tokenizer.decode(head_ids + filler_ids[: input_len - len(head_ids)])
         prompts.append(Prompt(text, len(tokenizer.encode(text, add_special_tokens=False))))
     return prompts
 

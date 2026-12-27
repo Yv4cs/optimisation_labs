@@ -1,0 +1,27 @@
+# Open loop on 1x H100: requests arrive at random (Poisson) at fixed average rates, for SLO goodput (docs/methodology.md
+# D-015). Same model, server settings and prompt stream as h100_qwen3-8b_vllm_fp8.yaml.
+name: h100-qwen3-8b-vllm-fp8-poisson
+milestone: M7
+runtime: vllm
+model: nvidia/Qwen3-8B-FP8
+precision: fp8
+tp: 1
+dp: 1
+max_model_len: 4096
+prefix_caching: false
+interconnect: SXM  # H100 SXM5; change to PCIe if the pod is an H100 PCIe
+pod_hourly_usd: 4.39  # RunPod Secure Cloud; change it if the pod shows another price
+
+request_rates: [50, 65, 80, 95]  # requests/s; closed loop gave 64.2/s with 256 in flight and was still rising
+slo:
+  ttft_ms: 2000
+  tpot_ms: 100
+dataset:
+  kind: sharegpt
+  output_len: 256
+min_requests: 300
+min_arrival_s: 45  # at these rates 300 requests would arrive within seconds
+client_processes: 4  # one process falls behind above about 20,000 tok/s (docs/findings.md F9)
+warmup_requests: 16
+repeats: 3
+max_cv: 0.05

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
@@ -67,6 +69,8 @@ class Experiment(BaseModel):
     prefix_caching: bool = False
     max_model_len: int | None = None
     extra_server_args: list[str] = Field(default_factory=list)
+    # trtllm only: LLM API options merged into the YAML file its server reads, e.g. cuda_graph_config
+    trtllm_options: dict[str, Any] = Field(default_factory=dict)
     runtime_version: str | None = None  # set when the server runs outside this Python env
     interconnect: str = "PCIe"
     pod_hourly_usd: float = 0.0  # Kaggle is free
@@ -79,6 +83,8 @@ class Experiment(BaseModel):
     slo: Slo = Field(default_factory=Slo)
     dataset: DatasetSpec
     min_requests: int = 32
+    min_arrival_s: float = 0.0  # Poisson: keep arrivals coming at least this long, however high the rate
+    client_processes: int = Field(default=1, ge=1)  # Poisson: processes that share the sending and reading (D-019)
     requests_per_slot: int = 4
     warmup_requests: int = 16
     repeats: int = Field(default=3, ge=1)
@@ -98,6 +104,14 @@ class Experiment(BaseModel):
             raise ValueError("embeddings generate no tokens: set dataset.output_len to 0")
         return self
 
+    @model_validator(mode="after")
+    def _options_fit_the_rest(self) -> Experiment:
+        if self.trtllm_options and self.runtime != "trtllm":
+            raise ValueError("trtllm_options only applies to runtime: trtllm")
+        if (self.min_arrival_s or self.client_processes > 1) and not self.request_rates:
+            raise ValueError("min_arrival_s and client_processes only apply to request_rates (Poisson arrivals)")
+        return self
+
     @property
     def gpu_count(self) -> int:
         return self.tp * self.dp
@@ -112,6 +126,8 @@ class Experiment(BaseModel):
             out.append(f"long_context={self.dataset.input_len}")
         if self.dataset.kind == "shared_prefix":
             out.append(f"shared_prefix={self.dataset.input_len}")
+        if self.trtllm_options:
+            out.append("trtllm_options=" + json.dumps(self.trtllm_options, sort_keys=True))
         if self.extra_server_args:
             out.append("args=" + " ".join(self.extra_server_args))
         return out
@@ -121,9 +137,9 @@ class Experiment(BaseModel):
 
     def num_requests(self, level: Level) -> int:
         """Closed loop: enough that the server spends most of the run at the target concurrency (D-006).
-        Poisson: min_requests at every rate, enough for a p99 (D-015). Batch: the level is the job size (D-016)."""
-        if level.concurrency is None:
-            return self.min_requests
+        Poisson: min_requests, enough for a p99, or min_arrival_s of arrivals if that is more (D-015). Batch: the level is the job size (D-016)."""
+        if level.request_rate is not None:
+            return max(self.min_requests, math.ceil(level.request_rate * self.min_arrival_s))
         if self.workload == "batch":
             return level.concurrency
         return max(self.min_requests, self.requests_per_slot * level.concurrency)

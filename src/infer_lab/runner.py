@@ -9,19 +9,21 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import itertools
 import json
 import random
 import statistics
 import time
 import uuid
 from collections.abc import Iterator
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import env_info
 from .config import Experiment, Level, load_experiment
 from .datasets import Prompt, load_prompts
-from .loadgen import Endpoint, RequestResult, poisson_arrivals, run_load, run_poisson
+from .loadgen import Endpoint, PoissonClients, RequestResult, poisson_arrivals, run_load, run_poisson
 from .metrics import cv, summarize
 from .power import GpuSampler, energy_joules
 from .schema import RunRecord, append_run
@@ -39,20 +41,24 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
     per_level = [min(exp.num_requests(lv), 8) if smoke else exp.num_requests(lv) for lv in levels]
 
     # Fresh prompts for every warm-up and repeat, so prefix caching never reuses an earlier repeat.
-    pool_size = exp.warmup_requests + attempts * repeats * sum(per_level)
+    # Without prefix caching an old prompt costs as much as a new one, so only a re-run of a level may reuse them:
+    # ShareGPT has about 56,700 usable prompts, fewer than a long Poisson sweep would set aside for re-runs.
+    fresh_attempts = attempts if exp.prefix_caching or not exp.request_rates else 1
+    pool_size = exp.warmup_requests + fresh_attempts * repeats * sum(per_level)
     max_prompt_tokens = (exp.max_model_len or 4096) - exp.dataset.output_len
-    pool = iter(load_prompts(exp.dataset, exp.model, pool_size, max_prompt_tokens))
+    pool = itertools.cycle(load_prompts(exp.dataset, exp.model, pool_size, max_prompt_tokens))
     arrivals = random.Random(exp.dataset.seed)  # Poisson send times, seeded like the prompts: a rerun repeats them
     # What the CV gate compares between repeats: tokens generated, or for embeddings tokens read (D-016).
     throughput = "input_tokens_per_s" if exp.workload == "embeddings" else "tokens_per_s"
 
-    env = env_info.collect(exp.runtime, exp.model)
+    env = env_info.collect(exp.runtime, exp.model) | {"client_processes": exp.client_processes}
     if exp.runtime_version:
         env["runtime_version"] = exp.runtime_version
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     raw_root = results_dir / "raw" / f"{exp.name}-{stamp}"
 
-    with ServerGroup(exp, raw_root) as servers:
+    split = PoissonClients(exp.client_processes) if exp.client_processes > 1 else nullcontext()
+    with split as clients, ServerGroup(exp, raw_root) as servers:
         print(f"warm-up: {exp.warmup_requests} requests", flush=True)
         warmup = _take(pool, exp.warmup_requests)
         asyncio.run(
@@ -62,7 +68,7 @@ def run_experiment(exp: Experiment, results_dir: Path, smoke: bool = False) -> N
             _sample_idle(exp, raw_root / f"idle-{level.label}.csv", 1.0 if smoke else IDLE_S)
             for attempt in range(attempts):
                 records = [
-                    _measure(exp, env, servers.urls, _take(pool, n), level, k, raw_root, arrivals)
+                    _measure(exp, env, servers.urls, _take(pool, n), level, k, raw_root, arrivals, clients)
                     for k in range(repeats)
                 ]
                 tps = [getattr(r, throughput) for r in records if getattr(r, throughput) is not None]
@@ -93,16 +99,24 @@ def _measure(
     repeat_idx: int,
     raw_root: Path,
     arrivals: random.Random,
+    clients: PoissonClients | None = None,
 ) -> RunRecord:
     run_id = f"{exp.name}-{level.label}-r{repeat_idx}-{uuid.uuid4().hex[:6]}"
     max_tokens = exp.dataset.output_len
-    if level.request_rate is None:
-        load = run_load(urls, exp.model, prompts, level.concurrency, max_tokens, _endpoint(exp))
-    else:  # draw the send times before the measurement starts
+    if level.request_rate is not None:  # draw the send times before the measurement starts
         send_times_s = poisson_arrivals(len(prompts), level.request_rate, arrivals)
-        load = run_poisson(urls, exp.model, prompts, send_times_s, max_tokens, _endpoint(exp))
     with GpuSampler(range(exp.gpu_count)) as sampler:
-        results, wall_s = asyncio.run(load)
+        if level.request_rate is None:
+            load = run_load(urls, exp.model, prompts, level.concurrency, max_tokens, _endpoint(exp))
+            results, wall_s = asyncio.run(load)
+        elif clients is None:
+            load = run_poisson(urls, exp.model, prompts, send_times_s, max_tokens, _endpoint(exp))
+            results, wall_s = asyncio.run(load)
+        else:
+            results, wall_s = clients.run(urls, exp.model, prompts, send_times_s, max_tokens, _endpoint(exp))
+    if clients is not None:  # leave out handing over the schedule and collecting the replies
+        end_s = max(r.end_s for r in results)
+        sampler.trim(end_s - wall_s, end_s)
     embeddings = exp.workload == "embeddings"
     # A batch job has no latency target, and an embedding has no first token or time per token (D-016).
     slo = None if exp.workload in ("batch", "embeddings") else exp.slo

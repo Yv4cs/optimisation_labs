@@ -6,8 +6,10 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import multiprocessing
 import random
 import time
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -196,6 +198,20 @@ async def run_poisson(
     limits requests in flight and the connection pool is unbounded, so any waiting happens in the server.
     wall_time_s runs from the start of the schedule to the last finish.
     """
+    t0 = time.perf_counter()
+    due = [(i, p, t0 + at) for i, (p, at) in enumerate(zip(prompts, send_times_s, strict=True))]
+    results = await _send_when_due(base_urls, model, due, max_tokens, endpoint, transport)
+    return results, time.perf_counter() - t0
+
+
+async def _send_when_due(
+    base_urls: list[str],
+    model: str,
+    due: list[tuple[int, Prompt, float]],  # request id, prompt, time.perf_counter() at which to send it
+    max_tokens: int,
+    endpoint: Endpoint,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[RequestResult]:
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
 
     async with httpx.AsyncClient(timeout=None, limits=limits, transport=transport) as client:
@@ -206,10 +222,56 @@ async def run_poisson(
             result.scheduled_s = due_s
             return result
 
-        t0 = time.perf_counter()
-        results = await asyncio.gather(
-            *(one_arrival(i, p, t0 + at) for i, (p, at) in enumerate(zip(prompts, send_times_s, strict=True)))
-        )
-        wall_time_s = time.perf_counter() - t0
+        return list(await asyncio.gather(*(one_arrival(*d) for d in due)))
 
-    return list(results), wall_time_s
+
+SPLIT_LEAD_S = 1.0  # from handing the schedule to the client processes to the first send
+
+
+class PoissonClients:
+    """run_poisson spread over `n` processes, for rates where one Python process cannot read every stream in time
+    (docs/findings.md F9). Together they send the one schedule, each taking every n-th request.
+
+    The processes start on entry, before anything is measured. perf_counter() reads one system-wide clock on Linux
+    and macOS, so times from different processes compare.
+    """
+
+    def __init__(self, n: int):
+        self.n = n
+        self._pool = ProcessPoolExecutor(n, mp_context=multiprocessing.get_context("spawn"))
+
+    def __enter__(self) -> PoissonClients:
+        for ready in [self._pool.submit(_start_up) for _ in range(self.n)]:
+            ready.result()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._pool.shutdown()
+
+    def run(
+        self,
+        base_urls: list[str],
+        model: str,
+        prompts: list[Prompt],
+        send_times_s: list[float],
+        max_tokens: int,
+        endpoint: Endpoint = "completions",
+    ) -> tuple[list[RequestResult], float]:
+        """As run_poisson; wall_time_s runs from the start of the schedule to the last finish."""
+        t0 = time.perf_counter() + SPLIT_LEAD_S
+        due = [(i, p, t0 + at) for i, (p, at) in enumerate(zip(prompts, send_times_s, strict=True))]
+        shards = [
+            self._pool.submit(_run_shard, base_urls, model, due[k :: self.n], max_tokens, endpoint)
+            for k in range(self.n)
+        ]
+        results = sorted((r for s in shards for r in s.result()), key=lambda r: r.request_id)
+        return results, max(r.end_s for r in results) - t0
+
+
+def _start_up() -> None:
+    """Loads this module in a client process, and holds it long enough that each process gets one of these."""
+    time.sleep(0.5)
+
+
+def _run_shard(base_urls, model, due, max_tokens, endpoint) -> list[RequestResult]:
+    return asyncio.run(_send_when_due(base_urls, model, due, max_tokens, endpoint))

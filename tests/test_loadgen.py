@@ -1,12 +1,14 @@
 import asyncio
 import json
 import random
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
 
 from infer_lab.datasets import Prompt
-from infer_lab.loadgen import poisson_arrivals, run_poisson, send_embedding, send_request
+from infer_lab.loadgen import PoissonClients, poisson_arrivals, run_poisson, send_embedding, send_request
 from infer_lab.metrics import cv
 
 PROMPT = Prompt("Hello", 1)
@@ -148,3 +150,31 @@ def test_load_can_be_embeddings():
         )
     )
     assert all(r.ok for r in results) and paths == ["/v1/embeddings"] * 2
+
+
+class _FakeServer(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(_sse({"choices": [{"text": "a"}]}, {"choices": [], "usage": {"completion_tokens": 1}}))
+
+    def log_message(self, *args):
+        pass
+
+
+def test_split_clients_send_the_one_schedule_between_them():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeServer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    send_times_s = [0.1 * i for i in range(7)]
+    try:
+        with PoissonClients(2) as clients:
+            url = f"http://127.0.0.1:{server.server_port}"
+            results, wall_s = clients.run([url], "m", [PROMPT] * 7, send_times_s, max_tokens=1)
+    finally:
+        server.shutdown()
+    assert [r.request_id for r in results] == list(range(7)) and all(r.ok for r in results)
+    due = [r.scheduled_s - results[0].scheduled_s for r in results]
+    assert due == pytest.approx(send_times_s)
+    assert all(0 <= r.start_s - r.scheduled_s < 0.1 for r in results)  # one clock across processes
+    assert wall_s >= 0.6

@@ -82,6 +82,24 @@ def test_poisson_experiment_sweeps_rates():
     assert (exp.slo.ttft_ms, exp.slo.tpot_ms) == (2000, 100)
 
 
+@pytest.mark.parametrize("precision", ["bf16", "fp8"])
+def test_h100_poisson_sweep_lasts_long_enough_and_fits_in_sharegpt(precision):
+    exp = load_experiment(EXAMPLE.parent / f"h100_qwen3-8b_vllm_{precision}_poisson.yaml")
+    sizes = [exp.num_requests(lv) for lv in exp.levels()]
+    assert all(n >= 45 * lv.request_rate for n, lv in zip(sizes, exp.levels()))
+    assert exp.warmup_requests + exp.repeats * sum(sizes) < 56_713  # usable prompts, counted 2026-12-27
+
+
+def test_trtllm_options_reach_the_server_and_the_record():
+    exp = load_experiment(EXAMPLE.parent / "h100_qwen3-8b_trtllm_fp8_graphs.yaml")
+    options = trtllm_options(exp)
+    assert options["cuda_graph_config"] == {"max_batch_size": 256, "enable_padding": True}
+    assert options["kv_cache_config"]["dtype"] == "fp8"
+    assert any(f.startswith("trtllm_options=") for f in exp.features())  # a setup of its own in `make plan`
+    with pytest.raises(ValidationError):
+        Experiment.model_validate({**exp.model_dump(), "runtime": "vllm"})
+
+
 def test_batch_job_is_sent_at_once():
     exp = load_experiment(EXAMPLE.parent / "t4_qwen3b_fp16_batch.yaml")
     [level] = exp.levels()

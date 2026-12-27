@@ -5,6 +5,7 @@ milestone: M4
 runtime: vllm
 model: nvidia/Qwen3-8B-FP8
 precision: fp8
+accuracy_reference: h100-qwen3-8b-vllm-bf16  # held to its GSM8K accuracy (docs/methodology.md D-017)
 tp: 1
 dp: 1
 max_model_len: 4096

@@ -40,7 +40,7 @@ def trtllm_options(exp: Experiment) -> dict:
     kv_cache = {"enable_block_reuse": exp.prefix_caching}  # block reuse is TRT-LLM's prefix caching
     if exp.precision == "fp8":
         kv_cache["dtype"] = "fp8"
-    return {"kv_cache_config": kv_cache}
+    return {"kv_cache_config": kv_cache, **exp.trtllm_options}
 
 
 def build_command(exp: Experiment, port: int, options_path: Path = Path("trtllm_options.yaml")) -> list[str]:
@@ -90,6 +90,9 @@ class ServerGroup:
 
     def __enter__(self) -> ServerGroup:
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        # A time limit (scripts/h100_session.sh) ends a run with SIGTERM. Exit through __exit__, or the servers, which
+        # have process groups of their own, would keep the GPU.
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
         try:
             for i in range(self.exp.dp):
                 gpus = ",".join(str(g) for g in range(i * self.exp.tp, (i + 1) * self.exp.tp))

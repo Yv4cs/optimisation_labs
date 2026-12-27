@@ -11,10 +11,10 @@ _RUNTIME_PACKAGES = {"vllm": "vllm", "sglang": "sglang", "trtllm": "tensorrt_llm
 
 
 def git_commit() -> str:
-    """HEAD sha, suffixed with -dirty if tracked code (not results/) has uncommitted changes."""
+    """HEAD sha, suffixed with -dirty if tracked code (not results/, nor the lock files in env/) has uncommitted changes."""
     try:
         sha = _run(["git", "rev-parse", "HEAD"])
-        dirty = _run(["git", "status", "--porcelain", "--untracked-files=no", "--", ".", ":!results"])
+        dirty = _run(["git", "status", "--porcelain", "--untracked-files=no", "--", ".", ":!results", ":!env"])
     except (OSError, subprocess.CalledProcessError):
         return "unknown"
     return sha + ("-dirty" if dirty else "")

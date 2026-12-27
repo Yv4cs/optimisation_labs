@@ -6,7 +6,8 @@ How the benchmarks are run and why. Each entry records a choice and the reason f
 ## D-001 Environment pinning without Docker on Kaggle
 Kaggle notebooks cannot run Docker. On Kaggle we install from `requirements-kaggle.txt`, verify the
 server works on T4, then `make freeze` writes `env/lock-kaggle.txt`. That lock file is the source of truth.
-Docker is used only on RunPod (H100), where the image tag pins everything.
+On RunPod (H100) each engine gets its own `uv` environment, because their PyTorch versions conflict;
+`scripts/h100_session.sh` creates them and writes one `env/lock-h100-<engine>.txt` each (D-019).
 
 ## D-002 Models
 T4 (16 GB, no BF16, no FP8): `Qwen/Qwen2.5-3B-Instruct` in FP16 plus the official `-AWQ` checkpoint.
@@ -136,8 +137,9 @@ ones have finished, so a server that falls behind builds a queue, as it would in
   least 99%, and separately at least 90%, the target [DistServe](https://arxiv.org/abs/2401.09670) uses.
 - **Known limits.** In the T4 baseline at one request, TTFT grew by about 0.83 ms per prompt token, so prompts above
   about 2,400 tokens, 1.5% of the ShareGPT prompts used, miss 2 s even on an idle server; 99% attainment proved out
-  of reach on a T4 at any tested rate ([findings F11](findings.md#f11)). At H100 rates 300 requests arrive within seconds, so H100 sweeps need more requests
-  per rate to keep the arrival window long compared with a request's lifetime.
+  of reach on a T4 at any tested rate ([findings F11](findings.md#f11)). At H100 rates 300 requests arrive within seconds, so H100 sweeps set
+  `min_arrival_s: 45`, which sends as many requests as that takes and keeps the arrival window long compared with a
+  request's lifetime.
 
 ## D-016 Workload templates: batch and embeddings
 How much one GPU can serve, and at what energy, depends on what the traffic is, so every experiment names its template
@@ -220,3 +222,24 @@ length, and every row cites its run ids.
   the USD 4.39 of the recorded pod, not the 3.99 behind `cost_usd` ([findings F9](findings.md#f9)); GPUs without a
   price show none unless `--usd-per-hour` gives one.
 - **Accuracy.** The result of the accuracy gate (D-017) for the setup, or "not measured".
+
+## D-019 One unattended H100 session
+A rented GPU bills while someone reads a log or types the next command, so `scripts/h100_session.sh` runs the whole
+session: environments, model downloads, a smoke run, then the measurements in order of value, so that running out of
+time costs the least. `--list` prints the steps with their time estimates and limits.
+- **Money.** The clock starts with the pod, not with the script. A step starts only if its estimate still fits in the
+  budget, and `timeout` ends it at its limit or at the end of the budget (USD 15 at 4.39/h: 205 minutes). The script
+  cannot stop the billing; it ends by saying so.
+- **Failure.** Setup, download and smoke stop the session if they fail. A failed or timed-out measurement does not
+  stop the others. After every step any server left on the GPU is stopped and everything new is packed into one
+  archive. Starting the script again skips finished steps.
+- **More than one client process.** At high rates one Python process reads replies late, and in an open loop that
+  counts against the server. Against a stand-in server that sends 48,640 tok/s, on a laptop, one process measured a
+  median TTFT of 106 ms and four measured 11 ms; at 24,320 tok/s both measured 10 ms. The H100 Poisson sweeps
+  therefore split one schedule over four processes (`client_processes`), which works because `perf_counter()` reads
+  one clock for the whole machine. Power samples are cut to the time from the start of the schedule to the last reply.
+- **Prompts.** ShareGPT has 56,713 usable prompts for Qwen (a first human turn of 4 to 3,840 tokens). A long sweep
+  would exceed that if it also set prompts aside for re-runs, so in Poisson runs without prefix caching a re-run level
+  (D-004) may reuse earlier prompts.
+- **Dry run.** `--dry-run` takes the same path on a Kaggle T4 with small experiments, plus one step that must hit its
+  time limit, to show that the GPU is freed. Its results go to `results/smoke/`, never to `results/runs.jsonl`.

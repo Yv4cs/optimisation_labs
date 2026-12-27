@@ -1,0 +1,24 @@
+# Offline batch job on 1x H100 (docs/methodology.md D-016): the whole job is sent at once and there is no latency target.
+# Same documents as t4_qwen3b_fp16_batch.yaml (1,024 tokens in, 128 out), but more of them, so that a run lasts long
+# enough for a power reading.
+name: h100-qwen3-8b-vllm-fp8-batch
+milestone: M7
+runtime: vllm
+model: nvidia/Qwen3-8B-FP8
+precision: fp8
+workload: batch
+tp: 1
+dp: 1
+max_model_len: 4096
+prefix_caching: false
+interconnect: SXM  # H100 SXM5; change to PCIe if the pod is an H100 PCIe
+pod_hourly_usd: 4.39  # RunPod Secure Cloud; change it if the pod shows another price
+
+concurrency: [2048]  # the job size: every request is in flight from the start
+dataset:
+  kind: long_context  # synthetic text of exactly input_len tokens, each with a unique first line
+  input_len: 1024
+  output_len: 128
+warmup_requests: 16
+repeats: 3
+max_cv: 0.05

@@ -44,3 +44,11 @@ def test_old_csv_without_clock_columns(tmp_path):
     [s] = read_csv(tmp_path / "power.csv")
     assert (s.gpu, s.power_w) == (1, 70.0)
     assert s.clock_event_reasons is None and s.sm_clock_mhz is None  # "not measured", not 0
+
+
+def test_trim_keeps_the_load_and_recounts_its_energy():
+    sampler = GpuSampler([0])
+    sampler.samples = [Sample(t, 0, 100.0, 0.0, 0.0, energy_mj=t * 100_000) for t in (0.0, 1.0, 2.0, 3.0, 4.0)]
+    sampler.trim(0.5, 3.5)
+    assert [s.t_s for s in sampler.samples] == [1.0, 2.0, 3.0]
+    assert sampler.energy_counter_j == pytest.approx(200.0) == energy_joules(sampler.samples)

@@ -1,0 +1,27 @@
+# Candidate fix for docs/findings.md F4: TRT-LLM FP8 with CUDA graphs captured up to batch 256 and in-between batches
+# padded to the next captured size. Compare with h100_qwen3-8b_trtllm_fp8.yaml at the same levels.
+name: h100-qwen3-8b-trtllm-fp8-graphs
+milestone: M7
+runtime: trtllm
+model: nvidia/Qwen3-8B-FP8
+precision: fp8
+tp: 1
+dp: 1
+max_model_len: 4096
+prefix_caching: false
+trtllm_options:
+  cuda_graph_config:
+    max_batch_size: 256
+    enable_padding: true
+interconnect: SXM  # H100 SXM5; change to PCIe if the pod is an H100 PCIe
+pod_hourly_usd: 4.39  # RunPod Secure Cloud; change it if the pod shows another price
+
+concurrency: [64, 256]
+dataset:
+  kind: sharegpt
+  output_len: 256
+min_requests: 32
+requests_per_slot: 4
+warmup_requests: 16
+repeats: 3
+max_cv: 0.05

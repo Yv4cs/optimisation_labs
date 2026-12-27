@@ -225,7 +225,7 @@ cuda_graph_config:
   max_batch_size: 256      # at least the decode batch you expect
   enable_padding: true     # let in-between batch sizes use the next captured graph
 ```
-Until that is measured, treat TRT-LLM's c=256 numbers as "defaults, untuned", not as its capability.
+Config: `configs/experiments/h100_qwen3-8b_trtllm_fp8_graphs.yaml`. Until that is measured, treat TRT-LLM's c=256 numbers as "defaults, untuned", not as its capability.
 
 ## Things that made results worse (don't)
 

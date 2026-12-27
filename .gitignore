@@ -8,6 +8,11 @@ __pycache__/
 
 # smoke runs are plumbing checks, not results
 results/smoke/
+# scripts/h100_session.sh: progress and step logs, the dry run's lock files, packed results
+results/session/
+env/lock-dry-run-*.txt
+*.tar.gz
+*.zip
 # server logs can be large; keep them on the box, not in git
 results/raw/**/*.log
 
