@@ -223,9 +223,10 @@ def diff_ci95_pp(only_reference: int, only_candidate: int, n: int) -> tuple[floa
     return 100 * (d - 1.96 * se), 100 * (d + 1.96 * se)
 
 
-def gates(records: list[AccuracyRecord]) -> list[Gate]:
-    """Every full run that names a reference, against the reference's first full run that sent the same prompts."""
-    full = sorted((r for r in records if r.limit is None), key=lambda r: r.timestamp)
+def gates(records: list[AccuracyRecord], limit: int | None = None) -> list[Gate]:
+    """Every full run that names a reference, against the reference's first full run that sent the same prompts.
+    With `limit`, the same for plumbing checks on that many questions."""
+    full = sorted((r for r in records if r.limit == limit), key=lambda r: r.timestamp)
     out = []
     for cand in full:
         refs = [r for r in full if r.experiment == cand.reference and r.prompts_sha == cand.prompts_sha]
@@ -251,12 +252,13 @@ def gates(records: list[AccuracyRecord]) -> list[Gate]:
     return out
 
 
-def print_report(records: list[AccuracyRecord]) -> None:
-    full = sorted((r for r in records if r.limit is None), key=lambda r: r.timestamp)
+def print_report(records: list[AccuracyRecord], limit: int | None = None) -> bool:
+    """Print the comparisons; False if there was nothing to compare or a run still lacks its reference."""
+    full = sorted((r for r in records if r.limit == limit), key=lambda r: r.timestamp)
     print(f"{TASK}, {NUM_FEWSHOT}-shot (docs/methodology.md D-017)")
     for r in full:
         print(f"  {r.experiment:40} {r.accuracy_pct:6.2f}%  {len(r.correct)} questions  {r.run_id}")
-    held = gates(records)
+    held = gates(records, limit)
     for g in held:
         lo, hi = g.diff_ci95_pp
         print(
@@ -267,8 +269,12 @@ def print_report(records: list[AccuracyRecord]) -> None:
             f"  answers changed between two runs of the reference: "
             f"{'not measured' if g.noise_flips is None else g.noise_flips}"
         )
-    for name in sorted({r.experiment for r in full if r.reference} - {g.experiment for g in held}):
+    missing = sorted({r.experiment for r in full if r.reference} - {g.experiment for g in held})
+    for name in missing:
         print(f"{name}: no full run of its reference with the same prompts yet")
+    if not held and not missing:
+        print("nothing to compare: no run here names a reference")
+    return bool(held) and not missing
 
 
 def load_records(path: Path) -> list[AccuracyRecord]:
@@ -289,13 +295,12 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--exp", help="path to configs/experiments/*.yaml: serve it and run GSM8K against it")
     action.add_argument("--report", action="store_true", help="hold each experiment to its reference")
-    parser.add_argument("--limit", type=int, help="first N questions only, a plumbing check; logs to <results>/smoke/")
+    parser.add_argument("--limit", type=int, help="first N questions only, a plumbing check kept in <results>/smoke/")
     parser.add_argument("--results", default="results")
     args = parser.parse_args()
-    if args.report:
-        print_report(load_records(Path(args.results) / "accuracy.jsonl"))
-        return
     results_dir = Path(args.results) / "smoke" if args.limit else Path(args.results)
+    if args.report:
+        sys.exit(0 if print_report(load_records(results_dir / "accuracy.jsonl"), args.limit) else 1)
     record = run_accuracy(load_experiment(args.exp), results_dir, args.limit)
     print(f"{record.run_id}: {record.accuracy_pct:.2f}% of {len(record.correct)} questions", flush=True)
 

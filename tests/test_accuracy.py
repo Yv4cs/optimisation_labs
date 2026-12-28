@@ -149,11 +149,33 @@ def test_report_says_pass_or_fail_and_what_is_missing(capsys):
     ref = _record("fp16", "1" * 80 + "0" * 20, 0)
     cand = _record("awq", "1" * 80 + "0" * 20, 1, reference="fp16")
     waiting = _record("fp8", "1" * 50 + "0" * 50, 2, reference="bf16")
-    print_report([ref, cand, waiting])
+    assert not print_report([ref, cand, waiting])  # a run without its reference is not a finished check
     out = capsys.readouterr().out
     assert "awq vs fp16: 80.00% vs 80.00%, PASS" in out
     assert "answers changed between two runs of the reference: not measured" in out
     assert "fp8: no full run of its reference" in out
+    assert print_report([ref, cand])
+
+
+def test_a_report_with_nothing_to_compare_fails(tmp_path, monkeypatch, capsys):
+    """The first dry run compared nothing, because its short runs are kept apart, and still ended as ok."""
+    short = [
+        _record("fp16", "1101", 0, limit=4),
+        _record("awq", "1111", 1, reference="fp16", limit=4),
+    ]
+    (tmp_path / "smoke").mkdir()
+    (tmp_path / "smoke/accuracy.jsonl").write_text("".join(r.model_dump_json() + "\n" for r in short))
+
+    def report(*args):
+        monkeypatch.setattr("sys.argv", ["accuracy", "--report", "--results", str(tmp_path), *args])
+        with pytest.raises(SystemExit) as done:
+            accuracy.main()
+        return done.value.code, capsys.readouterr().out
+
+    code, out = report()
+    assert code == 1 and "nothing to compare" in out
+    code, out = report("--limit", "4")
+    assert code == 0 and "awq vs fp16: 100.00% vs 75.00%, PASS" in out
 
 
 def test_run_accuracy_serves_one_replica_and_keeps_a_compressed_log(tmp_path, monkeypatch):

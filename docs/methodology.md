@@ -243,3 +243,7 @@ time costs the least. `--list` prints the steps with their time estimates and li
   (D-004) may reuse earlier prompts.
 - **Dry run.** `--dry-run` takes the same path on a Kaggle T4 with small experiments, plus one step that must hit its
   time limit, to show that the GPU is freed. Its results go to `results/smoke/`, never to `results/runs.jsonl`.
+  The first one took 39 minutes. The server cut off at its time limit was gone 10 seconds later, both engines
+  installed, and one schedule split over four processes gave the F11 result at 1 request/s: 249 tok/s and 95.4% within
+  the SLO, against 248 and 95.4% from one process. It also showed the accuracy gate ending as "ok" with nothing to
+  compare, so `--report` now fails in that case. The T4 cannot test TRT-LLM itself, only its installation.

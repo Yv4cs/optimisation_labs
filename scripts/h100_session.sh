@@ -103,9 +103,9 @@ accuracy() { # accuracy <config> [--limit N]
   python -m infer_lab.accuracy --exp "$1" --results "$RESULTS" "${@:2}"
 }
 
-gate() {
+gate() { # gate [--limit N]
   venv_for vllm
-  python -m infer_lab.accuracy --report --results "$RESULTS"
+  python -m infer_lab.accuracy --report --results "$RESULTS" "$@"
 }
 
 power_limit() { # is a power-cap sweep possible on this machine? Containers are usually refused
@@ -149,7 +149,7 @@ plan() { # step <name> <estimate, min> <limit, min> <command>; `need` marks a st
     step time-limit 2 2 "bench vllm $CFG/t4_qwen3b_fp16_poisson_split.yaml" # must end as TIMEOUT and free the GPU
     step accuracy-fp16 4 15 "accuracy $CFG/t4_qwen3b_fp16.yaml --limit 16"
     step accuracy-awq 4 15 "accuracy $CFG/t4_qwen3b_awq.yaml --limit 16"
-    step gate 1 3 "gate"
+    step gate 1 3 "gate --limit 16"
     step poisson-split 20 40 "bench vllm $CFG/t4_qwen3b_fp16_poisson_split.yaml" # compare with F11 at 1 request/s
     step batch 4 15 "bench vllm $CFG/t4_qwen3b_fp16_batch.yaml --smoke"
     step embeddings 4 15 "bench vllm $CFG/t4_qwen3-embedding-0.6b_fp16.yaml --smoke"
